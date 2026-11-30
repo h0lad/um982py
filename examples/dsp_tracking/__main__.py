@@ -21,22 +21,27 @@ from examples._console import (
 from um982py.errors import ResponseTimeout, UM982Error
 from um982py.experimental import (
     DSP_EPHEMERIS_MEMORY_WINDOWS,
+    DSP_NAVIGATION_MEMORY_WINDOWS,
     DSP_RECEIVER_MEMORY_WINDOWS,
     DSP_SATELLITE_STATE_WINDOWS,
     DSP_TRACKING_CLOCK_REFERENCE_WINDOW,
     DSP_TRACKING_MEMORY_WINDOWS,
+    DspCnavEphemeris,
+    DspEphemeris,
     DspGalileoEphemeris,
-    DspGlonassEphemeris,
     DspGlonassPropagationRecord,
     DspKeplerEphemeris,
+    DspNavigationParameters,
     DspReceiverDiagnostics,
     DspSatellitePosition,
     DspTrackingChannel,
+    DspUtcParameters,
     MemorySnapshot,
     MemoryWindow,
     capture_memory,
     extract_dsp_ephemerides,
     extract_dsp_glonass_propagation,
+    extract_dsp_navigation_parameters,
     extract_dsp_receiver_diagnostics,
     extract_dsp_satellite_positions,
     extract_dsp_tracking,
@@ -46,8 +51,6 @@ from um982py.gnss import WEEK_SECONDS
 from um982py.messages.enums import SatelliteSystem
 from um982py.receiver import Receiver
 from um982py.state import preserved_receiver_state
-
-type _Ephemeris = DspKeplerEphemeris | DspGalileoEphemeris | DspGlonassEphemeris
 
 DEFAULT_READER = (
     Path(__file__).resolve().parents[2] / "tools" / "boot-reader" / "reader.bin"
@@ -103,14 +106,9 @@ def _print_receiver_state(dsp: DspReceiverDiagnostics, restored: bool | None) ->
         if dsp.sensor_adc is not None
         else "-"
     )
-    iono = (
-        f"{dsp.gps_ionosphere.flags[0]}/{dsp.gps_ionosphere.flags[1]}"
-        if dsp.gps_ionosphere is not None
-        else "-"
-    )
     restored_text = "-" if restored is None else "yes" if restored else "no"
     print(
-        f"RX epoch={epoch} agc={agc} adc={adc} iono={iono} "
+        f"RX epoch={epoch} agc={agc} adc={adc} "
         f"notices={len(dsp.cached_notices)} navpos={len(dsp.nav_positions)} "
         f"navvel={len(dsp.nav_velocities)} restored={restored_text}"
     )
@@ -255,13 +253,8 @@ def _print_channel_details(channels: Sequence[DspTrackingChannel]) -> None:
 
 
 def _print_receiver_details(dsp: DspReceiverDiagnostics) -> None:
-    ionosphere = dsp.gps_ionosphere
-    alpha = ionosphere.alpha if ionosphere else ()
-    beta = ionosphere.beta if ionosphere else ()
-    flags = ionosphere.flags if ionosphere else ()
     print(
-        f"RXD iono_a={alpha} iono_b={beta} iono_flags={flags} "
-        f"notices={len(dsp.cached_notices)} navpos={len(dsp.nav_positions)} "
+        f"RXD notices={len(dsp.cached_notices)} navpos={len(dsp.nav_positions)} "
         f"navvel={len(dsp.nav_velocities)}"
     )
     for position in dsp.nav_positions:
@@ -273,14 +266,66 @@ def _print_receiver_details(dsp: DspReceiverDiagnostics) -> None:
         print(f"  NOTE base=0x{base:06x} name={notice.name} text={text!r}")
 
 
-def _print_ephemerides(ephemerides: Sequence[_Ephemeris]) -> None:
+def _floats(values: Iterable[float]) -> str:
+    return "/".join(f"{value:.4g}" for value in values)
+
+
+def _utc_text(name: str, utc: DspUtcParameters | None) -> str:
+    if utc is None:
+        return f"{name} -"
+    week, time = utc.reference_week, utc.reference_time_s
+    reference = "-" if week is None else f"{week}/{time}"
+    change = f"{utc.future_leap_seconds}@{utc.leap_week}/{utc.leap_day}"
+    return (
+        f"{name} a0={utc.a0_s:+.3e} a1={utc.a1:+.3e} a2={utc.a2:+.3e} "
+        f"ref={reference} ls={utc.leap_seconds} lsf={change}"
+    )
+
+
+def _print_navigation(nav: DspNavigationParameters) -> None:
+    for name, utc in (
+        ("GPS", nav.gps_utc),
+        ("BDS", nav.beidou_utc),
+        ("BDS3", nav.beidou3_utc),
+        ("GAL", nav.galileo_utc),
+    ):
+        print(f"NAV UTC {_utc_text(name, utc)}")
+    for name, model in (("GPS", nav.gps_klobuchar), ("BDS", nav.beidou_klobuchar)):
+        if model is not None:
+            print(
+                f"NAV ION {name} alpha={_floats(model.alpha)} "
+                f"beta={_floats(model.beta)} prn={model.source_prn}"
+            )
+    if nav.bdgim is not None:
+        print(f"NAV ION BDGIM {_floats(nav.bdgim.coefficients)}")
+    if nav.nequick is not None:
+        storm = "".join("1" if flag else "0" for flag in nav.nequick.storm_flags)
+        ai = (nav.nequick.ai0, nav.nequick.ai1, nav.nequick.ai2)
+        print(f"NAV ION NEQUICK ai={_floats(ai)} storm={storm}")
+    offset = nav.galileo_gps_offset
+    if offset is not None:
+        print(
+            f"NAV GGTO a0={offset.a0g_s:+.3e} a1={offset.a1g:+.3e} "
+            f"ref={offset.reference_week}/{offset.reference_time_s}"
+        )
+    glonass = nav.glonass_time
+    if glonass is not None:
+        print(
+            f"NAV GLO N4={glonass.four_year_period} NT={glonass.day} "
+            f"tau_gps={glonass.tau_gps_s:+.3e} tau_c={glonass.tau_c_s:+.3e} "
+            f"b1={glonass.b1_s:+.4g} b2={glonass.b2:+.4g} kp={glonass.kp}"
+        )
+    print(f"NAV ALM gps={len(nav.gps_almanac)} glonass={len(nav.glonass_almanac)}")
+
+
+def _print_ephemerides(ephemerides: Sequence[DspEphemeris]) -> None:
     print(f"EPH n={len(ephemerides)}")
     for entry in ephemerides:
         data = asdict(entry)
         if isinstance(entry, DspKeplerEphemeris):
             data["gps_week"] = entry.gps_week
             data["iode"] = entry.iode
-        elif isinstance(entry, DspGalileoEphemeris):
+        elif isinstance(entry, DspGalileoEphemeris | DspCnavEphemeris):
             data["gps_week"] = entry.gps_week
         print(f"  {_compact(data)}")
 
@@ -298,10 +343,9 @@ class _Decoded:
     channels: tuple[DspTrackingChannel, ...]
     receiver: DspReceiverDiagnostics
     satellites: tuple[DspSatellitePosition, ...] | None
-    ephemerides: tuple[
-        DspKeplerEphemeris | DspGalileoEphemeris | DspGlonassEphemeris, ...
-    ]
+    ephemerides: tuple[DspEphemeris, ...]
     glonass_propagation: tuple[DspGlonassPropagationRecord, ...]
+    navigation: DspNavigationParameters
 
 
 def _decode(regions: Mapping[str, tuple[int, bytes]]) -> _Decoded:
@@ -317,6 +361,7 @@ def _decode(regions: Mapping[str, tuple[int, bytes]]) -> _Decoded:
         satellites,
         extract_dsp_ephemerides(data),
         extract_dsp_glonass_propagation(data),
+        extract_dsp_navigation_parameters(regions),
     )
 
 
@@ -337,6 +382,7 @@ def _report(
     report["glonass_propagation"] = [
         asdict(entry) for entry in decoded.glonass_propagation
     ]
+    report["navigation_parameters"] = asdict(decoded.navigation)
     return report
 
 
@@ -345,6 +391,7 @@ def _print_snapshot(decoded: _Decoded, restored: bool | None) -> None:
     satellites = decoded.satellites or ()
     print(f"DSP n={len(channels)} sats={len(satellites)}")
     _print_receiver_state(decoded.receiver, restored)
+    _print_navigation(decoded.navigation)
     _print_channels(channels)
     if decoded.satellites is not None:
         _print_satellites(satellites)
@@ -546,6 +593,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         *DSP_TRACKING_MEMORY_WINDOWS,
         DSP_TRACKING_CLOCK_REFERENCE_WINDOW,
         *DSP_EPHEMERIS_MEMORY_WINDOWS,
+        *DSP_NAVIGATION_MEMORY_WINDOWS,
     )
     if args.replay is not None or args.receiver_state:
         windows += DSP_RECEIVER_MEMORY_WINDOWS

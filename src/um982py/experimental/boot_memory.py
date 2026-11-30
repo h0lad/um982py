@@ -26,6 +26,7 @@ __all__ = [
     "follow_memory",
     "image_record",
     "sync_packet",
+    "window_bytes",
     "xmodem_packet",
 ]
 
@@ -425,6 +426,20 @@ class MemorySnapshot:
     def data(self) -> dict[str, bytes]:
         """Window name to bytes, without base addresses."""
         return {name: data for name, (_, data) in self.regions.items()}
+
+
+def window_bytes(
+    regions: Mapping[str, tuple[int, bytes]], address: int, size: int
+) -> bytes:
+    """Return ``size`` bytes at ``address`` from the first window holding them.
+
+    Returns empty bytes when no captured window covers the whole range.
+    """
+    for base, data in regions.values():
+        offset = address - base
+        if 0 <= offset <= len(data) - size:
+            return data[offset : offset + size]
+    return b""
 
 
 def capture_memory(

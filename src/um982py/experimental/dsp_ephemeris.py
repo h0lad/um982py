@@ -19,6 +19,8 @@ if TYPE_CHECKING:
 __all__ = [
     "DSP_EPHEMERIS_MEMORY_WINDOWS",
     "DSP_GLONASS_PROPAGATION_WINDOW",
+    "DspCnavEphemeris",
+    "DspEphemeris",
     "DspGalileoEphemeris",
     "DspGlonassEphemeris",
     "DspGlonassPropagationRecord",
@@ -34,6 +36,11 @@ _KEPLER_TABLES = (
 )
 _GALILEO_TABLE = ("galileo_ephemeris", 0x13D13418, 36, 0xF0)
 _GLONASS_TABLE = ("glonass_ephemeris", 0x13D61B18, 32, 0x78)
+_BEIDOU3_TABLE = ("beidou3_ephemeris", 0x13D474E0, 63, 0x100)
+_BEIDOU_SVID_BASE = 160
+"""Receiver satellite numbering: BeiDou PRN n is SVID 160 + n."""
+_BEIDOU3_REFERENCE_AXIS_M = {1: 42_162_200.0, 2: 42_162_200.0, 3: 27_906_100.0}
+"""B-CNAV reference semi-major axis by satellite type: GEO, IGSO, MEO."""
 DSP_GLONASS_PROPAGATION_WINDOW = ("glonass_propagation", 0x13D02600, 24 * 0x40)
 
 DSP_EPHEMERIS_MEMORY_WINDOWS = (
@@ -41,6 +48,7 @@ DSP_EPHEMERIS_MEMORY_WINDOWS = (
     ("galileo_ephemeris", 0x13D13418, 36 * 0xF0),
     ("beidou_ephemeris", 0x13D50510, 63 * 0xC0),
     ("glonass_ephemeris", 0x13D61B18, 32 * 0x78),
+    ("beidou3_ephemeris", 0x13D474E0, 63 * 0x100),
     DSP_GLONASS_PROPAGATION_WINDOW,
 )
 """Memory windows holding the receiver's broadcast ephemeris copies."""
@@ -208,6 +216,68 @@ class DspGlonassEphemeris:
     """GLONASS ephemeris flags retained in byte 2."""
 
 
+@dataclass(frozen=True, slots=True)
+class DspCnavEphemeris:
+    """A BeiDou-3 B-CNAV ephemeris (B1C and B2a) in DSP RAM.
+
+    Orbit fields are in metres, seconds and radians, as in the BD3EPH log.
+    """
+
+    satellite_id: int
+    week_native: int
+    """BDT week."""
+    health: int
+    sismai: int
+    satellite_type: int
+    """1 GEO, 2 IGSO, 3 MEO."""
+    iode: int
+    iodc: int
+    toe_s: int
+    toc_s: int
+    delta_a_m: float
+    """Semi-major axis minus the reference value for the satellite type."""
+    a_dot_mps: float
+    delta_n: float
+    delta_n_dot: float
+    mean_anomaly: float
+    eccentricity: float
+    argument_of_perigee: float
+    ascending_node: float
+    inclination: float
+    ascending_node_rate: float
+    idot: float
+    cis: float
+    cic: float
+    crs: float
+    crc: float
+    cus: float
+    cuc: float
+    af0: float
+    af1: float
+    af2: float
+    tgd_b1cp_s: float
+    tgd_b2ap_s: float
+    isc_b2ad_s: float
+    sisa: tuple[int, ...]
+    """SISAI_oe, SISAI_ocb, SISAI_oc1 and SISAI_oc2."""
+
+    @property
+    def semi_major_axis_m(self) -> float | None:
+        """Semi-major axis at the reference time, when the type is known."""
+        reference = _BEIDOU3_REFERENCE_AXIS_M.get(self.satellite_type)
+        return None if reference is None else reference + self.delta_a_m
+
+    @property
+    def gps_week(self) -> int:
+        return self.week_native + BDT_GPS_WEEKS
+
+
+type DspEphemeris = (
+    DspKeplerEphemeris | DspGalileoEphemeris | DspGlonassEphemeris | DspCnavEphemeris
+)
+"""Any broadcast ephemeris retained in DSP RAM."""
+
+
 def _record(
     regions: Mapping[str, bytes], name: str, index: int, stride: int
 ) -> bytes | None:
@@ -373,6 +443,72 @@ def _glonass(satellite_id: int, rec: bytes) -> DspGlonassEphemeris | None:
     )
 
 
+def _cnav(satellite_id: int, rec: bytes) -> DspCnavEphemeris | None:
+    if rec[0] != 1 or rec[1] != _BEIDOU_SVID_BASE + satellite_id:
+        return None
+    (toe,) = unpack_from("<I", rec, 0x60)
+    orbit = unpack_from("<17d", rec, 0x68)
+    clock = unpack_from("<3d", rec, 0x18)
+    delays = unpack_from("<3d", rec, 0x38)
+    if toe == 0 or not all(map(isfinite, (*orbit, *clock, *delays))):
+        return None
+    (
+        delta_a,
+        a_dot,
+        delta_n,
+        delta_n_dot,
+        mean_anomaly,
+        eccentricity,
+        argument_of_perigee,
+        ascending_node,
+        inclination,
+        ascending_node_rate,
+        idot,
+        cis,
+        cic,
+        crs,
+        crc,
+        cus,
+        cuc,
+    ) = orbit
+    iode, iodc = unpack_from("<HH", rec, 0x08)
+    return DspCnavEphemeris(
+        satellite_id=satellite_id,
+        week_native=unpack_from("<H", rec, 0x02)[0],
+        health=rec[4],
+        sismai=rec[5],
+        satellite_type=rec[6],
+        iode=iode,
+        iodc=iodc,
+        toe_s=toe,
+        toc_s=unpack_from("<I", rec, 0x10)[0],
+        delta_a_m=delta_a,
+        a_dot_mps=a_dot,
+        delta_n=delta_n,
+        delta_n_dot=delta_n_dot,
+        mean_anomaly=mean_anomaly,
+        eccentricity=eccentricity,
+        argument_of_perigee=argument_of_perigee,
+        ascending_node=ascending_node,
+        inclination=inclination,
+        ascending_node_rate=ascending_node_rate,
+        idot=idot,
+        cis=cis,
+        cic=cic,
+        crs=crs,
+        crc=crc,
+        cus=cus,
+        cuc=cuc,
+        af0=clock[0],
+        af1=clock[1],
+        af2=clock[2],
+        tgd_b1cp_s=delays[0],
+        tgd_b2ap_s=delays[1],
+        isc_b2ad_s=delays[2],
+        sisa=tuple(rec[0x30:0x34]),
+    )
+
+
 def extract_dsp_glonass_propagation(
     regions: Mapping[str, bytes],
 ) -> tuple[DspGlonassPropagationRecord, ...]:
@@ -410,14 +546,15 @@ def extract_dsp_glonass_propagation(
 
 def extract_dsp_ephemerides(
     regions: Mapping[str, bytes],
-) -> tuple[DspKeplerEphemeris | DspGalileoEphemeris | DspGlonassEphemeris, ...]:
+) -> tuple[DspEphemeris, ...]:
     """Decode the broadcast ephemerides retained in captured DSP windows.
 
     Kepler-element fields are in metres, seconds and radians. Galileo keeps
     both F/NAV and I/NAV clock sets. GLONASS state vectors are PZ-90 values and
-    their reference time is GLOT seconds of day.
+    their reference time is GLOT seconds of day. BeiDou-3 B-CNAV entries
+    come last.
     """
-    result: list[DspKeplerEphemeris | DspGalileoEphemeris | DspGlonassEphemeris] = []
+    result: list[DspEphemeris] = []
     for name, _, count, stride, constellation in _KEPLER_TABLES:
         for index in range(count):
             rec = _record(regions, name, index, stride)
@@ -442,4 +579,12 @@ def extract_dsp_ephemerides(
         glonass_entry = _glonass(index + 38, rec)
         if glonass_entry is not None:
             result.append(glonass_entry)
+    name, _, count, stride = _BEIDOU3_TABLE
+    for index in range(count):
+        rec = _record(regions, name, index, stride)
+        if rec is None:
+            break
+        cnav_entry = _cnav(index + 1, rec)
+        if cnav_entry is not None:
+            result.append(cnav_entry)
     return tuple(result)

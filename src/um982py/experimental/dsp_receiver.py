@@ -6,6 +6,7 @@ from struct import unpack_from
 from typing import TYPE_CHECKING
 
 from um982py.experimental.baseband_reply import scan_notices
+from um982py.experimental.boot_memory import window_bytes
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -16,7 +17,6 @@ __all__ = [
     "DSP_RECEIVER_MEMORY_WINDOWS",
     "DspClockState",
     "DspGpsEpoch",
-    "DspGpsIonosphere",
     "DspNavPosition",
     "DspNavVelocity",
     "DspReceiverDiagnostics",
@@ -28,7 +28,6 @@ __all__ = [
 _RF_AGC = 0x32CD7C
 _SENSOR_ADC = 0x13D42388
 _GPS_TIME = 0x13D443B0
-_GPS_IONOSPHERE = 0x13D704C4
 _SYSTEM_TIME_TABLE = 0x13D4421C
 _SYSTEM_TIME = 0x13D44390
 _SYSTEM_TIME_SIZE = 0x80
@@ -62,7 +61,6 @@ _NOTICE_WINDOWS = (
 DSP_RECEIVER_MEMORY_WINDOWS = (
     ("sensor_adc", _SENSOR_ADC, 12),
     ("gps_time", _GPS_TIME, 0x14),
-    ("gps_ionosphere", _GPS_IONOSPHERE, 36),
     ("system_time_table", _SYSTEM_TIME_TABLE, 4 * len(_SYSTEM_TIME_TABLE_WORDS)),
     ("system_time", _SYSTEM_TIME, _SYSTEM_TIME_SIZE),
     *_NOTICE_WINDOWS,
@@ -76,16 +74,6 @@ class DspGpsEpoch:
 
     week: int
     tow_ms: int
-
-
-@dataclass(frozen=True, slots=True)
-class DspGpsIonosphere:
-    """The receiver's retained GPS broadcast ionosphere model."""
-
-    alpha: tuple[float, ...]
-    beta: tuple[float, ...]
-    flags: tuple[int, int]
-    """The two flag bytes in the order printed by GPSIONTOAP."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -215,7 +203,6 @@ class DspReceiverDiagnostics:
     """Eight RF gain register codes in DSP order."""
     sensor_adc: DspSensorAdc | None
     gps_epoch: DspGpsEpoch | None
-    gps_ionosphere: DspGpsIonosphere | None
     cached_notices: tuple[tuple[int, BasebandNotice], ...]
     """Diagnostic buffer base and parsed notice, in memory order within each buffer."""
     nav_positions: tuple[DspNavPosition, ...] = ()
@@ -275,22 +262,12 @@ def extract_dsp_receiver_diagnostics(
     Every input window is optional. Cached notices may predate the captured
     state and the physical order of buffers does not imply chronological order.
     """
-    windows = tuple(regions.values())
-
-    def read(address: int, size: int) -> bytes:
-        for base, data in windows:
-            offset = address - base
-            if 0 <= offset <= len(data) - size:
-                return data[offset : offset + size]
-        return b""
-
-    gains = read(_RF_AGC, 8)
-    sensor = read(_SENSOR_ADC, 12)
-    time = read(_GPS_TIME, 0x14)
-    ion = read(_GPS_IONOSPHERE, 34)
+    gains = window_bytes(regions, _RF_AGC, 8)
+    sensor = window_bytes(regions, _SENSOR_ADC, 12)
+    time = window_bytes(regions, _GPS_TIME, 0x14)
     clock_state = _clock_state(
-        read(_SYSTEM_TIME_TABLE, 4 * len(_SYSTEM_TIME_TABLE_WORDS)),
-        read(_SYSTEM_TIME, _SYSTEM_TIME_SIZE),
+        window_bytes(regions, _SYSTEM_TIME_TABLE, 4 * len(_SYSTEM_TIME_TABLE_WORDS)),
+        window_bytes(regions, _SYSTEM_TIME, _SYSTEM_TIME_SIZE),
     )
     adc = None
     if any(sensor):
@@ -301,17 +278,10 @@ def extract_dsp_receiver_diagnostics(
         week = unpack_from("<I", time, 0x10)[0]
         if 0 < week <= 0xFFFF and tow_ms < 604_800_000:
             epoch = DspGpsEpoch(week, tow_ms)
-    ionosphere = None
-    if ion:
-        coefficients = unpack_from("<8f", ion)
-        if any(coefficients) and all(map(isfinite, coefficients)):
-            ionosphere = DspGpsIonosphere(
-                coefficients[:4], coefficients[4:], (ion[33], ion[32])
-            )
     notices = tuple(
         (base, notice)
         for _, base, size in _NOTICE_WINDOWS
-        for notice in scan_notices(read(base, size))
+        for notice in scan_notices(window_bytes(regions, base, size))
     )
     positions = []
     velocities = []
@@ -327,7 +297,6 @@ def extract_dsp_receiver_diagnostics(
         rf_agc_codes=tuple(gains) if any(gains) and max(gains) < 128 else None,
         sensor_adc=adc,
         gps_epoch=epoch,
-        gps_ionosphere=ionosphere,
         cached_notices=notices,
         nav_positions=tuple(positions),
         nav_velocities=tuple(velocities),

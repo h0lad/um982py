@@ -196,11 +196,18 @@ def choose_ephemeris(
 
 def satellite_point(record: Record, epoch: float, code_m: float) -> OrbitPoint:
     """Apply transmit-time, satellite-clock and Earth-rotation corrections."""
+    elements = KeplerElements.from_record(record)
+    toe = record.integer("week") * WEEK_SECONDS + elements.toe
+    return satellite_point_from_elements(elements, toe, epoch, code_m)
+
+
+def satellite_point_from_elements(
+    elements: KeplerElements, toe: float, epoch: float, code_m: float
+) -> OrbitPoint:
+    """Like :func:`satellite_point`, for elements with an absolute GPST ``toe``."""
     finite(epoch, code_m)
     if code_m <= 0:
         raise ValueError("pseudorange must be positive")
-    elements = KeplerElements.from_record(record)
-    toe = record.integer("week") * WEEK_SECONDS + elements.toe
     travel = code_m / SPEED_OF_LIGHT
     time = epoch - toe - travel
     state = orbit_state(elements, time)

@@ -7,6 +7,7 @@ from struct import pack_into
 import pytest
 
 from um982py.experimental import (
+    DspCnavEphemeris,
     DspGalileoEphemeris,
     DspGlonassEphemeris,
     extract_dsp_ephemerides,
@@ -180,3 +181,45 @@ def test_live_glonass_state_matches_broadcast_pz90_after_rotation() -> None:
 
 def test_missing_tables_return_no_ephemerides() -> None:
     assert extract_dsp_ephemerides({}) == ()
+
+
+def test_beidou3_cnav_ephemeris_fields() -> None:
+    table = bytearray(0x100 * 14)
+    record = memoryview(table)[0x100 * 13 :]
+    pack_into("<BBHBBB", record, 0, 1, 174, 1091, 0, 6, 3)
+    pack_into("<HH", record, 0x08, 7, 7)
+    pack_into("<I", record, 0x10, 126000)
+    pack_into("<3d", record, 0x18, -2.2e-4, 7.5e-12, 0.0)
+    record[0x30:0x34] = bytes((0, 30, 7, 7))
+    pack_into("<3d", record, 0x38, 3.5e-8, 8.6e-8, -2.4e-9)
+    pack_into("<I", record, 0x60, 126000)
+    orbit = (236.4, -0.004, 3.9e-9, 2.9e-14, 3.11, 2.4e-5, -0.32, -0.19, 0.98)
+    orbit += (-7.1e-9, 1.2e-10, 1e-8, -2e-8, 10.0, 200.0, 3e-6, -4e-6)
+    pack_into("<17d", record, 0x68, *orbit)
+
+    entries = extract_dsp_ephemerides({"beidou3_ephemeris": bytes(table)})
+    assert len(entries) == 1
+    entry = entries[0]
+    assert isinstance(entry, DspCnavEphemeris)
+    assert entry.satellite_id == 14
+    assert (entry.week_native, entry.gps_week) == (1091, 2447)
+    assert (entry.health, entry.sismai, entry.satellite_type) == (0, 6, 3)
+    assert (entry.iode, entry.iodc, entry.toe_s, entry.toc_s) == (7, 7, 126000, 126000)
+    assert entry.semi_major_axis_m == 27_906_100.0 + 236.4
+    assert entry.mean_anomaly == 3.11
+    assert entry.inclination == 0.98
+    assert entry.cuc == -4e-6
+    assert (entry.af0, entry.af1) == (-2.2e-4, 7.5e-12)
+    assert (entry.tgd_b1cp_s, entry.tgd_b2ap_s, entry.isc_b2ad_s) == (
+        3.5e-8,
+        8.6e-8,
+        -2.4e-9,
+    )
+    assert entry.sisa == (0, 30, 7, 7)
+
+
+def test_beidou3_cnav_record_needs_its_own_satellite_number() -> None:
+    table = bytearray(0x100)
+    pack_into("<BBH", table, 0, 1, 170, 1091)
+    pack_into("<I", table, 0x60, 126000)
+    assert extract_dsp_ephemerides({"beidou3_ephemeris": bytes(table)}) == ()

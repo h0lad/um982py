@@ -13,6 +13,7 @@ from examples.dsp_tracking import __main__ as cli
 
 from um982py.experimental import (
     DSP_EPHEMERIS_MEMORY_WINDOWS,
+    DSP_NAVIGATION_MEMORY_WINDOWS,
     DSP_RECEIVER_MEMORY_WINDOWS,
     DSP_SATELLITE_STATE_WINDOWS,
     DSP_TRACKING_CLOCK_REFERENCE_WINDOW,
@@ -36,6 +37,7 @@ def test_boot_capture_and_replay(
             *DSP_RECEIVER_MEMORY_WINDOWS,
             DSP_TRACKING_CLOCK_REFERENCE_WINDOW,
             *DSP_EPHEMERIS_MEMORY_WINDOWS,
+            *DSP_NAVIGATION_MEMORY_WINDOWS,
             *DSP_SATELLITE_STATE_WINDOWS,
         )
     }
@@ -84,7 +86,7 @@ def test_boot_capture_and_replay(
     pack_into("<2I", satellite_state["gps_state"], 0x68, 587_112_000, 587_111_000)
     pack_into("<I", satellite_state["gps_state"], 0x74, 0x3F)
     pack_into("<I12xI", windows[0x13D443B0], 0, 576824000, 2445)
-    pack_into("<8f2B", windows[0x13D704C4], 0, *range(1, 9), 18, 1)
+    pack_into("<8f2B", windows[0x13D704A8], 0x1C, *range(1, 9), 18, 1)
     notice = b"$AntStatus:1,1\r\n"
     windows[0x402C00][: len(notice)] = notice
     pack_into("<d", windows[0x13D442E0], 8, 2.5)
@@ -145,6 +147,8 @@ def test_boot_capture_and_replay(
     assert "OBS ch=1" in console
     assert "clock_correction_s=10.0" in console
     assert "EPH n=1" in console and "iodc=187" in console
+    assert "NAV ION GPS alpha=1/2/3/4 beta=5/6/7/8 prn=18" in console
+    assert "NAV UTC GPS -" in console and "NAV ALM gps=0 glonass=0" in console
     assert "GLOPROP n=1" in console and "reference_time_sod_s=900" in console
     report = json.loads(output.read_text())
     assert report["application_restored"] is True
@@ -193,8 +197,11 @@ def test_boot_capture_and_replay(
     assert state["gps_epoch"] == {"week": 2445, "tow_ms": 576824000}
     assert state["rf_agc_codes"] == [62, 72, 74, 77, 74, 41, 57, 68]
     assert state["sensor_adc"] == {"channel": 3, "value_1": 49427, "value_2": 44595}
-    assert state["gps_ionosphere"]["beta"] == [5.0, 6.0, 7.0, 8.0]
-    assert state["gps_ionosphere"]["flags"] == [1, 18]
+    assert report["navigation_parameters"]["gps_klobuchar"] == {
+        "alpha": [1.0, 2.0, 3.0, 4.0],
+        "beta": [5.0, 6.0, 7.0, 8.0],
+        "source_prn": 18,
+    }
     assert state["cached_notices"] == [{"name": "ANT_STATUS", "text": notice.decode()}]
     assert report["broadcast_ephemerides"][0]["iodc"] == 187
     assert report["glonass_propagation"][0]["reference_time_sod_s"] == 900

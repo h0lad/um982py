@@ -4,8 +4,19 @@ from dataclasses import replace
 
 import pytest
 
+from conftest import FIXTURES
 from tests.examples._specialist import TRUTH
-from um982py.experimental.gps_motion import PhaseDifference, solve_displacement
+from um982py.experimental.gps_motion import (
+    PhaseDifference,
+    satellite_point,
+    satellite_point_from_elements,
+    solve_displacement,
+)
+from um982py.experimental.orbit import KeplerElements
+from um982py.gnss import WEEK_SECONDS
+from um982py.messages import BinaryMessage
+from um982py.messages.decode import decode_log
+from um982py.protocol import StreamDecoder
 
 
 def differences() -> list[PhaseDifference]:
@@ -45,3 +56,21 @@ def test_clock_change_does_not_alias_into_displacement() -> None:
 def test_invalid_time_difference_has_no_solution(interval: float) -> None:
     with pytest.raises(ValueError):
         solve_displacement(differences(), interval=interval)
+
+
+def test_satellite_point_from_elements_matches_the_record_path() -> None:
+    decoder = StreamDecoder()
+    records = [
+        decode_log(message)
+        for message in decoder.feed(
+            (FIXTURES / "captures-live" / "GPSEPHB.bin").read_bytes()
+        )
+        if isinstance(message, BinaryMessage)
+    ]
+    record = next(record for record in records if record.integer("health") == 0)
+    elements = KeplerElements.from_record(record)
+    toe = record.integer("week") * WEEK_SECONDS + elements.toe
+    epoch, code_m = toe + 900.0, 21_500_000.0
+    assert satellite_point_from_elements(
+        elements, toe, epoch, code_m
+    ) == satellite_point(record, epoch, code_m)

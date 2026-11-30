@@ -124,7 +124,6 @@ in JSON under `receiver_state`.
 | --- | --- |
 | GPS week and time of week in milliseconds | Receiver time at capture |
 | Raw sensor channel and two ADC values | Unscaled sensor readings |
-| GPS broadcast ionosphere alpha and beta coefficients and status flags | Navigation model supplied to the receiver |
 | Retained diagnostic messages | Antenna status, RF gain state, and leap-second state |
 | `clock_state`: receiver clock offset per constellation, system times and GLONASS N4/NT | Inter-system biases of the receiver's own solution |
 
@@ -213,12 +212,19 @@ elevations are retained: the DSP tracks satellites below the receiver horizon.
 ## Broadcast ephemerides
 
 The library also decodes the receiver's broadcast-ephemeris copies from DSP
-RAM. `read_dsp_ephemeris_windows` reads four additional tables and
+RAM. Every capture reads the `DSP_EPHEMERIS_MEMORY_WINDOWS` tables, and
 `extract_dsp_ephemerides` returns GPS/BeiDou Kepler elements with clocks,
-Galileo Kepler elements with both F/NAV and I/NAV clocks, and GLONASS PZ-90
-state vectors. GPS and BeiDou entries also expose the native week and issue
-numbers, and each Kepler entry converts its native week to GPS week. The
-GLONASS reference time is GLOT seconds of day.
+Galileo Kepler elements with both F/NAV and I/NAV clocks, GLONASS PZ-90
+state vectors and BeiDou-3 B-CNAV ephemerides. GPS and BeiDou entries also
+expose the native week and issue numbers, and each Kepler entry converts its
+native week to GPS week. The GLONASS reference time is GLOT seconds of day.
+
+B-CNAV entries (`DspCnavEphemeris`) carry ΔA and its rate instead of √A,
+the Δn rate, the B1C and B2a group delays (TGD_B1Cp, TGD_B2ap, ISC_B2ad), the
+four SISA indices, health, SISMAI and the satellite type. `semi_major_axis_m`
+adds the reference axis of the satellite type. On 2026-11-30 all ten `BD3EPH`
+log entries agreed field for field with the retained records. RAM held one
+more satellite than the log reported.
 
 A live check against `GPSEPH`, `GALEPH`, `BDSEPH` and `GLOEPH` found field-for-field
 agreement for the 19 GPS, 16 BeiDou, 13 Galileo and 11 GLONASS log entries whose
@@ -234,9 +240,38 @@ offset `0x90` when the optional `clock_reference` window is supplied. Against
 uniquely matched `RANGE` observations, the correction is eight times
 `clock_correction_s` with a median residual of about 5 m.
 
+## Navigation parameters
+
+Every capture also reads `DSP_NAVIGATION_MEMORY_WINDOWS`.
+`extract_dsp_navigation_parameters` returns what a software receiver needs
+besides the ephemerides:
+
+| Output | Content |
+| --- | --- |
+| `gps_utc`, `galileo_utc`, `beidou_utc`, `beidou3_utc` | A0, A1 (A2 for B-CNAV), reference week and time, ΔtLS, ΔtLSF, WN_LSF and DN |
+| `gps_klobuchar`, `beidou_klobuchar` | Klobuchar α and β with the satellite that broadcast them |
+| `bdgim` | BeiDou-3 global ionosphere model, nine coefficients |
+| `nequick` | Galileo ai0, ai1, ai2 and the five storm flags |
+| `galileo_gps_offset` | GGTO A0G, A1G, t0G and WN0G |
+| `glonass_time` | N4, NT, τ_GPS, τ_c, B1, B2 and KP |
+| `gps_almanac`, `glonass_almanac` | Almanac orbits and clocks in radians, seconds and metres |
+
+The console prints them as `NAV` lines and the JSON under
+`navigation_parameters`. Reference times are in seconds of the native week.
+BeiDou D1/D2 UTC parameters carry no reference time. Almanac inclinations are
+full inclinations, so subtract 0.3 semicircles (GPS) or 63 degrees (GLONASS)
+to compare with the broadcast correction.
+
+On 2026-11-30 every value agreed with `GPSUTC`, `BDSUTC`, `BD3UTC`, `GALUTC`,
+`GPSION`, `BDSION`, `BD3ION`, `GALION` and `GLOCLOCK`, all 32 `ALMANAC` and
+all 24 `GLOALMANAC` records queried from the running application just before
+the capture. Captures five days apart decoded consistently, for example GPS
+reference week 2446 then 2447 and GLONASS day 1059 then 1065.
+
 ## References
 
 - [DSP ephemeris layout and Python API](../../src/um982py/experimental/dsp_ephemeris.py)
+- [Navigation parameters and Python API](../../src/um982py/experimental/dsp_navigation.py)
 - [DSP tracking layout and Python API](../../src/um982py/experimental/dsp_tracking.py)
 - [Receiver-wide memory layout](../../src/um982py/experimental/dsp_receiver.py)
 - [RAM reader protocol](../../tools/boot-reader/um982_ram_reader.S)
