@@ -234,6 +234,12 @@ class DspCnavEphemeris:
     iodc: int
     toe_s: int
     toc_s: int
+    top_s: int
+    """t_op, time of week of the data prediction (broadcast in units of 300 s).
+
+    The record keeps the latest broadcast value. The BD3EPH log can report an
+    earlier t_op for the same ephemeris issue.
+    """
     delta_a_m: float
     """Semi-major axis minus the reference value for the satellite type."""
     a_dot_mps: float
@@ -482,6 +488,7 @@ def _cnav(satellite_id: int, rec: bytes) -> DspCnavEphemeris | None:
         iodc=iodc,
         toe_s=toe,
         toc_s=unpack_from("<I", rec, 0x10)[0],
+        top_s=unpack_from("<I", rec, 0x34)[0] * 300,
         delta_a_m=delta_a,
         a_dot_mps=a_dot,
         delta_n=delta_n,

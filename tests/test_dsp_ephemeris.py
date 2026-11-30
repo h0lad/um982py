@@ -191,6 +191,7 @@ def test_beidou3_cnav_ephemeris_fields() -> None:
     pack_into("<I", record, 0x10, 126000)
     pack_into("<3d", record, 0x18, -2.2e-4, 7.5e-12, 0.0)
     record[0x30:0x34] = bytes((0, 30, 7, 7))
+    pack_into("<I", record, 0x34, 422)
     pack_into("<3d", record, 0x38, 3.5e-8, 8.6e-8, -2.4e-9)
     pack_into("<I", record, 0x60, 126000)
     orbit = (236.4, -0.004, 3.9e-9, 2.9e-14, 3.11, 2.4e-5, -0.32, -0.19, 0.98)
@@ -205,6 +206,7 @@ def test_beidou3_cnav_ephemeris_fields() -> None:
     assert (entry.week_native, entry.gps_week) == (1091, 2447)
     assert (entry.health, entry.sismai, entry.satellite_type) == (0, 6, 3)
     assert (entry.iode, entry.iodc, entry.toe_s, entry.toc_s) == (7, 7, 126000, 126000)
+    assert entry.top_s == 422 * 300
     assert entry.semi_major_axis_m == 27_906_100.0 + 236.4
     assert entry.mean_anomaly == 3.11
     assert entry.inclination == 0.98

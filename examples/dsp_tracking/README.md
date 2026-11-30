@@ -220,11 +220,15 @@ expose the native week and issue numbers, and each Kepler entry converts its
 native week to GPS week. The GLONASS reference time is GLOT seconds of day.
 
 B-CNAV entries (`DspCnavEphemeris`) carry ΔA and its rate instead of √A,
-the Δn rate, the B1C and B2a group delays (TGD_B1Cp, TGD_B2ap, ISC_B2ad), the
-four SISA indices, health, SISMAI and the satellite type. `semi_major_axis_m`
-adds the reference axis of the satellite type. On 2026-11-30 all ten `BD3EPH`
-log entries agreed field for field with the retained records. RAM held one
-more satellite than the log reported.
+the Δn rate, the data prediction time t_op, the B1C and B2a group delays
+(TGD_B1Cp, TGD_B2ap, ISC_B2ad), the four SISA indices, health, SISMAI and the
+satellite type. `semi_major_axis_m` adds the reference axis of the satellite
+type. On 2026-11-30 all ten `BD3EPH` log entries agreed field for field with
+the retained records. RAM held one more satellite than the log reported.
+t_op is the exception: the record keeps the latest broadcast value, while
+the log can still report an earlier one for the same ephemeris issue. In two
+captures 12 of 22 values were equal and the other 10 were 600 to 1800 s later
+in RAM, never earlier.
 
 A live check against `GPSEPH`, `GALEPH`, `BDSEPH` and `GLOEPH` found field-for-field
 agreement for the 19 GPS, 16 BeiDou, 13 Galileo and 11 GLONASS log entries whose
