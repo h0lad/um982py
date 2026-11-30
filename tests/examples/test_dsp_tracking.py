@@ -1,8 +1,11 @@
 """Ensure the DSP example uses boot memory and supports offline replay."""
 
 import json
+from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from struct import pack_into
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -15,7 +18,10 @@ from um982py.experimental import (
     DSP_TRACKING_CLOCK_REFERENCE_WINDOW,
     DSP_TRACKING_MEMORY_WINDOWS,
     BootMemoryReader,
+    MemorySnapshot,
 )
+from um982py.gnss import WEEK_SECONDS
+from um982py.measurement import RangeSample, SignalKey
 
 
 def test_boot_capture_and_replay(
@@ -212,3 +218,72 @@ def test_boot_capture_and_replay(
     observation = replay["channels"][0]["observation"]
     assert observation["carrier_phase_cycles"] is None
     assert observation["phase_offset_cycles"] is None
+
+
+def test_follow_streams_snapshots_with_live_range_between(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    started = datetime(2026, 11, 30, 10, 0, tzinfo=UTC)
+    restored = SimpleNamespace(restored=True, differences=(), errors=())
+    samples = tuple(
+        RangeSample(
+            SignalKey(system, prn, 0),
+            2445 * WEEK_SECONDS + 36000.0,
+            2.2e7,
+            1.1e8,
+            -120.0,
+            0.3,
+            0.002,
+            cn0,
+            40.0,
+        )
+        for system, prn, cn0 in ((0, 5, 42.0), (3, 11, 38.0), (3, 11, 36.0))
+    )
+    receiver = SimpleNamespace(range_samples=lambda: samples)
+    calls: dict[str, object] = {}
+
+    def follow(port: str, windows: object, **kwargs: object) -> Iterator[object]:
+        calls.update(kwargs, port=port)
+        live = kwargs["live"]
+        regions = {name: (base, bytes(length)) for name, base, length in windows}
+        for index in range(2):
+            yield MemorySnapshot(regions, started, started, 1.25, True, restored)
+            if index == 0:
+                live(receiver, 2.0)
+
+    clock = iter(float(tick) / 2 for tick in range(100))
+    monkeypatch.setattr(cli, "follow_memory", follow)
+    monkeypatch.setattr(cli, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(cli, "sleep", lambda _: None)
+    output = tmp_path / "follow.json"
+    argv = ["--port", "serial", "--follow", "2", "--interval", "5"]
+    assert cli.main([*argv, "--json", str(output)]) == 0
+    assert calls["snapshots"] == 2
+    assert calls["interval"] == 5.0
+    console = capsys.readouterr().out
+    assert "SNAP 1 utc=10:00:00 read=1.25s settings=yes" in console
+    assert "SNAP 2" in console
+    assert "LIVE tow=36000.0 sig=3 sat=2 cn0=38.7/42.0 GPS=1 GAL=2" in console
+    report = json.loads(output.read_text())
+    assert [entry["snapshot"] for entry in report["snapshots"]] == [1, 2]
+    assert report["snapshots"][0]["runtime_state"]["restored"] is True
+    assert report["live"] == [
+        {
+            "gps_tow_s": 36000.0,
+            "signals": 3,
+            "satellites": 2,
+            "cn0_mean_db_hz": pytest.approx(38.6667, abs=1e-4),
+            "cn0_max_db_hz": 42.0,
+            "systems": {"GPS": 1, "GALILEO": 2},
+        }
+    ]
+    assert report["stopped"] is None
+
+
+def test_follow_requires_a_running_application() -> None:
+    with pytest.raises(SystemExit):
+        cli.main(["--port", "serial", "--follow", "1", "--boot-menu"])
+    with pytest.raises(SystemExit):
+        cli.main(["--replay", "snapshot", "--follow", "1"])

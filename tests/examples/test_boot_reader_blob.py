@@ -28,9 +28,8 @@ def test_reader_source_is_shipped_next_to_the_image() -> None:
     assert "0x200000" in text
 
 
-def test_reader_directory_keeps_image_source_and_build_script() -> None:
+def test_reader_directory_keeps_only_image_and_source() -> None:
     assert sorted(path.name for path in READER.iterdir()) == [
-        "build.py",
         "reader.bin",
         "um982_ram_reader.S",
     ]

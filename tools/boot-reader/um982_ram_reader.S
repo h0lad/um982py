@@ -17,8 +17,9 @@
  * every candidate byte by byte, so the table needs no initialization.
  * It follows the LZ4 end-of-block rules: the last five bytes are literals
  * and no match starts within the last twelve bytes.
- * Build with tools/boot-reader/build.py, or with NDS32 binutils using
- * -Ttext=0x200000; both must reproduce the shipped reader.bin.
+ * Rebuild with an NDS32 assembler at -Ttext=0x200000 using 32-bit
+ * instruction encodings, and compare the result against the shipped
+ * reader.bin before use.
  */
  .text
  .globl _start

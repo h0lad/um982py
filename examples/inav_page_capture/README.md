@@ -13,14 +13,16 @@ included in the [example installation](../README.md#running-the-examples).
 
 `--helper` is the path of the RAM-resident reader image accepted by the
 receiver boot menu. This repository ships one at `tools/boot-reader/reader.bin`
-(380 bytes) with its NDS32 assembly source `um982_ram_reader.S` next to it,
-whose header documents the upload protocol, the read and reset requests and
-the rebuild steps. The option defaults to that path, so from the repository
-root no extra argument is needed:
+(1032 bytes) with its NDS32 assembly source `um982_ram_reader.S` next to it,
+whose header documents the upload protocol and the read and reset requests.
+The reader compresses every read into an LZ4 block, which cuts the 0.9 MiB
+tracking window from about 14 s to about 3 s on the wire at 921600 baud.
+The option defaults to that path, so from the repository root no extra
+argument is needed:
 
 ```bash
 PYTHONPATH=src python3 -m examples.inav_page_capture --port /dev/ttyUSB0 --baud 921600 \
-    --snapshots 3 --pause 10 --json pages.json
+    --snapshots 3 --interval 25 --json pages.json
 ```
 
 Pass `--helper` explicitly only when you keep the image somewhere else:
@@ -35,9 +37,12 @@ Close other serial clients first.
 ## Inputs and results
 
 Each snapshot enters the boot menu, reads the per-signal tracking window
-and resets the receiver back into the application. No flash write or erase
-is performed, the application answers again after every closing reset, and
-the report records those answers.
+and resets the receiver back into the application. The demodulator does not
+run while the reader is resident, so a snapshot shows the stored parts at
+the moment of the reset. No flash write or erase is performed. The
+application answers again after every closing reset, its runtime settings
+are restored before it navigates on, and the report records both.
+`--interval` sets the seconds from one snapshot start to the next.
 
 With `--snapshots 1` the report lists one page part per tracked Galileo
 signal: the PRN, the raw page bytes, whether the receiver marked the page
@@ -45,8 +50,8 @@ checksum-verified, and the decoded page-part fields. Odd nominal parts
 carry the five-byte OSNMA field defined by the Galileo OSNMA SIS ICD:
 eight HKROOT bits and thirty-two MACK bits per page.
 
-With `--snapshots N` and a pause between captures, the stored part of each
-channel advances with every completed page, so repeated snapshots
+With `--snapshots N`, the stored part of each channel advances with every
+page completed between snapshots, so repeated snapshots
 accumulate even and odd parts. The report then also contains navigation
 words: every even part is paired with every odd part of the same PRN and
 only pairs that pass the I/NAV page checksum of the Galileo Open Service
@@ -137,7 +142,7 @@ For Doppler, C/N₀, and other per-channel DSP measurements, use the separate
 
 ```bash
 PYTHONPATH=src python3 -m examples.inav_page_capture --port /dev/ttyUSB0 \
-    --snapshots 3 --pause 10 --summary --save-tracking run/ram --json run/nav.json
+    --snapshots 3 --interval 25 --summary --save-tracking run/ram --json run/nav.json
 ```
 
 `--summary` prints counts while the JSON keeps all raw fields. The
@@ -148,7 +153,7 @@ order. Galileo words listed under `words` have passed the page CRC.
 Window audits include their one-based snapshot index.
 
 `--save-tracking` creates a new directory and writes each completed
-capture before the next pause. Each tracking window takes about 0.9 MiB.
+capture before the next snapshot. Each tracking window takes about 0.9 MiB.
 Keep the `.metadata.json` sidecar with its `.bin` file to preserve the
 capture bounds and let replay verify the SHA-256 checksum.
 

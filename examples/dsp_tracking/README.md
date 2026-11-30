@@ -27,11 +27,44 @@ PYTHONPATH=src python3 -m examples.dsp_tracking --port /dev/ttyUSB0 --boot-menu
 
 With `--boot-menu` the reader waits for the boot prompt before sending
 anything. Inside the boot menu it loads the RAM helper and uses its memory
-read protocol. Application commands such as `RANGE`, `PTOBSINFO`, and
-`RAWBBPKG` need the running receiver application. The helper resets the
-receiver after the snapshot, and the example reports whether the
-application responds again. The snapshot causes a break in live logging.
+read protocol. The helper compresses each read into an LZ4 block, so all
+windows of a `--receiver-state` capture (1.0 MiB) take about 3.5 s instead
+of about 15 s at 921600 baud. Application commands such as `RANGE`,
+`PTOBSINFO`, and `RAWBBPKG` need the running receiver application. The
+helper resets the receiver after the snapshot, and the example reports
+whether the application responds again. The tracking firmware does not run
+while the helper is resident: two reads one and a half seconds apart
+returned identical channel, time and RF windows. A snapshot therefore shows
+the state at the moment of the reset and causes a break in live logging.
 Use [raw DSP tracking](../raw_data_tracking/README.md) for application logs.
+
+## Follow
+
+`--follow N` repeats the snapshot every `--interval` seconds, measured from
+one snapshot start to the next, and `--follow 0` runs until Ctrl-C:
+
+```bash
+PYTHONPATH=src python3 -m examples.dsp_tracking --port /dev/ttyUSB0 \
+    --receiver-state --follow 0 --interval 60 --json follow.json
+```
+
+Each cycle enters the boot menu, reads the windows, restarts the application
+and restores the runtime settings captured before the first snapshot. Until
+the next snapshot the example polls `RANGE` once per second from the running
+application, which leaves the log subscriptions unchanged. A `SNAP` block
+summarizes each snapshot: start time, read time, whether the settings were
+restored, the receiver line with the per-constellation clock offsets, and
+the channel count with C/N₀ mean and maximum. `LIVE` lines show the RANGE
+epoch, signal and satellite counts, C/N₀ and signals per system. The
+receiver needs time to reacquire after each restart, so the first `LIVE`
+lines of a cycle show fewer signals, and an interval shorter than about
+60 s samples a receiver that has not settled.
+
+The JSON holds one full report per snapshot under `snapshots`, with its
+number, start time and read time, and the RANGE summaries under `live`.
+With `--save-ram DIR` every snapshot is archived in `DIR/0001`, `DIR/0002`
+and so on, each replayable with `--replay`. An interrupted run still writes
+the completed snapshots.
 
 ## Replay
 
@@ -44,8 +77,8 @@ and `rf_calibration.bin`. Replay works without the RF window and reports
 unavailable Doppler as JSON `null`. New captures cover all seven frequency
 positions in DSP measurement bank zero. Older archives with 157 channel
 pointers still replay with the available positions. Snapshots can include
-channels still acquiring. Collect `RANGE` while the application is running
-when you need a continuous Doppler time series.
+channels still acquiring. Use `--follow` when you need RAM snapshots
+together with a continuous `RANGE` time series.
 
 The JSON `observation` object also carries the DSP carrier phase in cycles,
 its separately stored reference, their difference, and the internal epoch
