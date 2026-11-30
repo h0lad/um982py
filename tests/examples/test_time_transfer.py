@@ -13,6 +13,7 @@ from examples.time_transfer import (
 )
 
 from um982py.commands import Log
+from um982py.measurement import gps_epoch
 from um982py.messages.record import Record
 from um982py.protocol import StreamDecoder
 
@@ -117,18 +118,18 @@ def test_disagreement_between_receiver_and_table_does_not_emit_gpst(
     assert data["gpst"] is None
 
 
-def test_fixture_utc_offset_equals_the_tabulated_leap_seconds() -> None:
+def test_fixture_utc_calendar_converts_to_the_header_gpst() -> None:
     record = time_record()
-    gpst = datetime(
+    utc = datetime(
         int(record.real("year")),
         int(record.real("month")),
         int(record.real("day")),
         int(record.real("hour")),
         int(record.real("minute")),
     ) + timedelta(seconds=record.real("millisecond") / 1000.0)
-    assert record.real("utc_offset") == pytest.approx(
-        -float(leap_seconds(utc_from_gpst(gpst))), abs=0.0
-    )
+    assert record.real("utc_offset") == -leap_seconds(utc)
+    header_gpst = datetime(1980, 1, 6) + timedelta(seconds=gps_epoch(record))
+    assert gpst_from_utc(utc) == header_gpst
 
 
 def test_known_gpst_epoch_converts_to_the_hand_computed_calendar_date() -> None:

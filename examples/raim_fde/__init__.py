@@ -45,13 +45,19 @@ class RaimResult:
 
 
 def chi_square_threshold(dof: int, probability: float) -> float:
-    """Chi-square quantile by inversion of the regularized gamma survival function."""
-    if dof < 1:
-        raise ValueError("dof must be positive")
+    """Return the chi-square quantile at the given cumulative probability."""
     if not 0.0 < probability < 1.0:
         raise ValueError("probability must be in 0..1")
+    return _chi_square_isf(dof, 1.0 - probability)
+
+
+def _chi_square_isf(dof: int, tail_probability: float) -> float:
+    """Invert the regularized gamma survival function directly in the upper tail."""
+    if dof < 1:
+        raise ValueError("dof must be positive")
+    if not 0.0 < tail_probability < 1.0:
+        raise ValueError("false alarm probability must be in 0..1")
     shape = dof / 2.0
-    target = 1.0 - probability
 
     def survival(x: float) -> float:
         if x <= 0.0:
@@ -87,11 +93,11 @@ def chi_square_threshold(dof: int, probability: float) -> float:
         raise ArithmeticError("chi-square survival function did not converge")
 
     lower, upper = 0.0, max(1.0, float(dof))
-    while survival(upper / 2.0) > target:
+    while survival(upper / 2.0) > tail_probability:
         upper *= 2.0
     for _ in range(100):
         middle = (lower + upper) / 2.0
-        if survival(middle / 2.0) > target:
+        if survival(middle / 2.0) > tail_probability:
             lower = middle
         else:
             upper = middle
@@ -125,8 +131,8 @@ def raim_fde(
         and len(active) > MINIMUM_FDE_SATELLITES
         and len(excluded) < max_exclusions
     ):
-        next_threshold = chi_square_threshold(
-            len(active) - 1 - STATE_SIZE, 1.0 - false_alarm_probability
+        next_threshold = _chi_square_isf(
+            len(active) - 1 - STATE_SIZE, false_alarm_probability
         )
         best = _best_exclusion(active, solution, next_threshold)
         if best is None:
@@ -160,7 +166,7 @@ def _test_statistic(
     dof = len(measurements) - STATE_SIZE
     if dof < 1:
         raise ValueError("at least five measurements are required")
-    threshold = chi_square_threshold(dof, 1.0 - false_alarm_probability)
+    threshold = _chi_square_isf(dof, false_alarm_probability)
     return math.fsum(residual * residual for residual in residuals), threshold
 
 

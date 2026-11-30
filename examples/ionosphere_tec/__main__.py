@@ -5,7 +5,7 @@ import sys
 from collections.abc import Callable, Sequence
 
 from examples._console import ExampleParser, add_receiver_arguments, run, write_json
-from examples._console_capture import capture_records
+from examples._console_capture import capture_records, selected_log
 from examples._observation_arcs import CarrierState, continuous
 from examples.ionosphere_tec import (
     Observation,
@@ -269,13 +269,13 @@ def _parser() -> ExampleParser:
         help="carrier frequency of the observations in Hz",
     )
     parser.add_argument(
-        "--duration", type=float, default=30.0, help="live collection time in seconds"
+        "--duration", type=float, default=360.0, help="live collection time in seconds"
     )
     parser.add_output_interval(
         default=1.0, help="seconds between collected RANGE frames"
     )
     parser.add_argument(
-        "--frames", type=int, default=60, help="number of RANGE frames to collect"
+        "--frames", type=int, help="optional limit on the number of RANGE frames"
     )
     parser.add_argument(
         "--secondary-frequency",
@@ -318,7 +318,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             flush=True,
         )
     if args.secondary_frequency is None:
-        args.secondary_frequency = F_L2 if args.antenna in ("secondary", "2") else F_L5
+        range_log = selected_log(args, Log.RANGE)
+        args.secondary_frequency = F_L2 if range_log.wire is Log.RANGEH else F_L5
     if args.frequency == args.secondary_frequency:
         parser.error("choose two different GPS carrier frequencies")
     records = capture_records(

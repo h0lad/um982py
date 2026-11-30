@@ -194,3 +194,41 @@ def test_psrdop_fixture_matches_its_ascii_fields() -> None:
     assert reported.tdop == pytest.approx(fields[4], abs=1e-9)
     assert reported.elevation_mask == pytest.approx(fields[5], abs=1e-9)
     assert reported.satellites == int(fields[6])
+
+
+def test_secondary_dop_uses_the_native_prn_list_for_the_comparison() -> None:
+    from examples.dop_geometry.__main__ import _add_receiver_set
+
+    sky = (
+        Record(
+            "SATVIS2",
+            (
+                ("constellation", "GPS"),
+                (
+                    "satellites",
+                    tuple(
+                        Record(
+                            "satellite",
+                            (
+                                ("prn", prn),
+                                ("azimuth", azimuth),
+                                ("elevation", elevation),
+                            ),
+                        )
+                        for prn, (azimuth, elevation) in enumerate(
+                            [(0, 90), (0, 0), (90, 0), (180, 0)], start=1
+                        )
+                    ),
+                ),
+            ),
+        ),
+    )
+    reported = ReportedDilution("SPPDOPH", 2, 2, 1, 1, 0, 4)
+    payload: dict[str, object] = {}
+    _add_receiver_set(
+        payload, sky, reported, Record("SPPDOPH", (("prn", (1, 2, 3, 4)),))
+    )
+    assert payload["difference_basis"] == "receiver solution satellites"
+    receiver_set = payload["receiver_set"]
+    assert isinstance(receiver_set, dict)
+    assert receiver_set["computed"]["pdop"] == pytest.approx(math.sqrt(3.5))

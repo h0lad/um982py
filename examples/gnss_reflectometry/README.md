@@ -13,11 +13,17 @@ Use the height to estimate either snow depth or water level:
   water level in that elevation's vertical datum.
 
 The model assumes a fixed antenna above an approximately horizontal surface.
+The interference phase is `4πH sin(e)/λ + φ`, where `H` is the reflector
+height, `e` is satellite elevation, `λ` is the carrier wavelength and `φ`
+is an unknown offset. The spectral peak in `sin(e)` is therefore at
+`f = 2H/λ`, which the example converts back to metres. The synthetic-height
+tests check this conversion across signals with different wavelengths.
+[Larson and Nievinski (2013)](https://www.kristinelarson.net/wp-content/uploads/2015/10/Larson_Nievinski2012.pdf)
 
 ## What you need
 
 - A UM982, a supported antenna with a clear view of the sky and a computer
-  running Python 3.12 or later. One antenna is enough for the workflows below.
+  running Python 3.14 or later. One antenna is enough for the workflows below.
 - A stable mount and an open reflecting area in the satellite directions you
   plan to analyze. Buildings, vegetation and other surfaces can also reflect
   signals. The reflecting area is not necessarily directly below the antenna.

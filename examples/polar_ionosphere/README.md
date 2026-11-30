@@ -5,7 +5,7 @@ lock times alongside receiver position status and tracking-quality events.
 Gaps, missing frequency pairs, decreases in lock time and signal changes reset
 the rate history.
 
-ROTI is the sample standard deviation of code-derived rates. By default, it
+ROTI is the population standard deviation of code-derived rates. By default, it
 needs at least five rates and continuous accepted intervals spanning the full
 `--roti-window-s`. Adjust these requirements with `--min-roti-coverage` and
 `--min-roti-samples`. The report gives coverage as elapsed interval duration
@@ -24,7 +24,7 @@ above their sampling bandwidth.
 ## References
 
 - Unicore N4 R1.15 observation tracking status.
-- IGS ionosphere monitoring.
+- [Pi et al. (1997), Monitoring of global ionospheric irregularities using the Worldwide GPS Network](https://doi.org/10.1029/97GL02273).
 
 ## Compare a space-weather campaign
 

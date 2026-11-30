@@ -13,6 +13,7 @@ from examples.azel_crosscheck import (
 )
 
 from um982py.commands import Log
+from um982py.gnss import WEEK_SECONDS
 from um982py.measurement import gps_epoch
 from um982py.messages import Record
 from um982py.messages.enums import SatelliteSystem
@@ -183,3 +184,24 @@ def test_beidou_time_of_flight_uses_bdt() -> None:
     )
     record = Log.BDSEPH.decode(message)
     assert time_of_flight(record, SatelliteSystem.BEIDOU, 234014.0) == 0.0
+
+
+@pytest.mark.parametrize(
+    ("log", "system"),
+    [
+        (Log.GPSEPH, SatelliteSystem.GPS),
+        (Log.GLOEPH, SatelliteSystem.GLONASS),
+        (Log.GALEPH, SatelliteSystem.GALILEO),
+        (Log.BDSEPH, SatelliteSystem.BEIDOU),
+    ],
+)
+def test_absolute_epoch_keeps_ephemeris_age_across_weeks(
+    log: Log, system: SatelliteSystem
+) -> None:
+    record = records(log)[0]
+    epoch = gps_epoch(record)
+    age = time_of_flight(record, system, epoch)
+    assert age == pytest.approx(time_of_flight(record, system, epoch % WEEK_SECONDS))
+    assert time_of_flight(record, system, epoch + WEEK_SECONDS) == pytest.approx(
+        age + WEEK_SECONDS
+    )

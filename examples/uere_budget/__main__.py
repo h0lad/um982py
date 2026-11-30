@@ -37,17 +37,6 @@ def _estimate_payload(estimate: UereEstimate) -> dict[str, object]:
     }
 
 
-def _same_satellite_set(position: Record, dilution: Record) -> bool:
-    """PSRPOS solution satellites equal the PSRDOP list at the same epoch."""
-    used = position.get("count_solnsvs")
-    listed = dilution.get("sats_list")
-    return (
-        isinstance(used, int)
-        and isinstance(listed, tuple)
-        and used == dilution.get("count_sats") == len(listed) > 0
-    )
-
-
 def _payload(
     positions: Sequence[Record],
     dilutions: Sequence[Record],
@@ -59,14 +48,11 @@ def _payload(
     paired = [
         (position, by_epoch[gps_epoch(position)])
         for position in positions
-        if gps_epoch(position) in by_epoch
+        if assume_matched_geometry
+        and gps_epoch(position) in by_epoch
         and position.get("sol_status", position.get("p_sol_status"))
         in (0, "SOL_COMPUTED")
         and position.get("pos_type") in (16, "SINGLE")
-        and (
-            assume_matched_geometry
-            or _same_satellite_set(position, by_epoch[gps_epoch(position)])
-        )
     ]
     estimates = [
         estimate_epoch(gps_epoch(position), position, dilution)
@@ -88,8 +74,10 @@ def _payload(
             "median_reported_pseudorange_sigma_m": pseudorange,
             "diagnostic_ratio_to_pseudorange_sigma": None,
             "limitation": (
-                "No epoch where the PSRPOS solution count equals the PSRDOP "
-                "satellite list; use --assume-matched-geometry to override."
+                "No computed SINGLE PSRPOS fix matches a PSRDOP epoch."
+                if assume_matched_geometry
+                else "PSRPOS reports only the solution satellite count. Verify its "
+                "geometry independently before passing --assume-matched-geometry."
             ),
         }
     horizontal, vertical = median_uere(estimates)
@@ -102,11 +90,7 @@ def _payload(
             "Assumes unweighted satellite geometry and independent equal range "
             "errors. RANGE sigmas are receiver diagnostics, not total UERE."
         ),
-        "geometry_match": (
-            "assumed"
-            if assume_matched_geometry
-            else "PSRPOS solution count equals the PSRDOP satellite list"
-        ),
+        "geometry_match": "assumed",
         "pseudorange_comparison_epochs": len(matched_ranges),
         "diagnostic_ratio_to_pseudorange_sigma": None
         if pseudorange is None

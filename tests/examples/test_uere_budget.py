@@ -61,12 +61,22 @@ def test_uere_requires_valid_single_solution_and_geometry_assertion(
             ("epoch", 10.0),
             ("p_sol_status", "SOL_COMPUTED"),
             ("pos_type", "SINGLE"),
+            ("count_solnsvs", 6),
             ("lat_std", 1.0),
             ("lon_std", 1.0),
             ("hgt_std", 2.0),
         ),
     )
-    dop = Record("PSRDOP", (("epoch", 10.0), ("hdop", 1.0), ("pdop", 2.0)))
+    dop = Record(
+        "PSRDOP",
+        (
+            ("epoch", 10.0),
+            ("hdop", 1.0),
+            ("pdop", 2.0),
+            ("count_sats", 6),
+            ("sats_list", (1, 4, 8, 12, 16, 20)),
+        ),
+    )
     assert cli._payload([position], [dop], [])["epochs"] == 0
     assert (
         cli._payload([position], [dop], [], assume_matched_geometry=True)["epochs"] == 1

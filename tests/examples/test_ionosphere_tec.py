@@ -15,7 +15,6 @@ from pytest import approx
 
 from um982py.geodesy import wavelength
 from um982py.gnss import TECU
-from um982py.stats import stddev
 
 L1_HZ = 1575.42e6
 L2_HZ = 1227.60e6
@@ -116,7 +115,9 @@ def test_levelling_removes_the_ambiguity() -> None:
 def test_constant_tec_gives_zero_roti() -> None:
     rates = rate_of_tec(tec_samples([25.0] * 21))
     assert [rate.rate for rate in rates] == approx([0.0] * 20, abs=1e-12)
-    assert [index.index for index in roti(rates)] == approx([0.0] * 10, abs=1e-12)
+    indexes = roti(rates)
+    assert [index.index for index in indexes] == approx([0.0] * 11, abs=1e-12)
+    assert indexes[0].epoch == 300.0
 
 
 def test_linear_ramp_reproduces_the_ramp_rate() -> None:
@@ -126,16 +127,17 @@ def test_linear_ramp_reproduces_the_ramp_rate() -> None:
     assert [rate.rate for rate in rates] == approx([ramp_rate] * 20, abs=1e-12)
 
 
-def test_roti_is_the_standard_deviation_of_rot() -> None:
+def test_roti_matches_pi_population_variance_over_rate_intervals() -> None:
     rates = (
         TecRate(prn=7, epoch=30.0, rate=0.0),
         TecRate(prn=7, epoch=60.0, rate=0.2),
         TecRate(prn=7, epoch=90.0, rate=0.4),
     )
     assert not roti(rates)
-    assert roti(rates, window_minutes=1)[-1].index == approx(
-        stddev([0.0, 0.2, 0.4]), abs=1e-12
-    )
+    indexes = roti(rates, window_minutes=1)
+    assert [index.epoch for index in indexes] == [60.0, 90.0]
+    # In each minute, the two rates differ from their mean by +/- 0.1.
+    assert [index.index for index in indexes] == approx([0.1, 0.1], abs=1e-12)
 
 
 def test_roti_does_not_report_a_window_with_missing_rates() -> None:

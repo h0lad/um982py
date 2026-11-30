@@ -40,7 +40,8 @@ measurement.
 
 ## References
 
-- Hatch (1982), *The synergism of GPS code and carrier measurements*,
-  Geophysical Research Letters 9(4).
+- [Hatch (1982), The synergism of GPS code and carrier measurements](https://cir.nii.ac.jp/crid/1573950399714644352?lang=en),
+  Proceedings of the Third International Geodetic Symposium on Satellite
+  Doppler Positioning, pp. 1213–1231.
 - [ESA Navipedia: Carrier-smoothing of code pseudoranges](https://gssc.esa.int/navipedia/index.php/Carrier-smoothing_of_code_pseudoranges).
 - [ESA Navipedia: Code-carrier divergence effect](https://gssc.esa.int/navipedia/index.php/Code-Carrier_Divergence_Effect).

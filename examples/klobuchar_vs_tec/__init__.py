@@ -92,20 +92,18 @@ def geomagnetic_coordinates(
     elevation_degrees: float,
     azimuth_degrees: float,
 ) -> tuple[float, float]:
-    """Geomagnetic latitude and local longitude in semicircles."""
+    """Geographic latitude and longitude of the pierce point in semicircles."""
     elevation = elevation_degrees / SEMICIRCLE_DEGREES
     azimuth = math.radians(azimuth_degrees)
     latitude = latitude_degrees / SEMICIRCLE_DEGREES
     longitude = longitude_degrees / SEMICIRCLE_DEGREES
     angular_offset = 0.0137 / (elevation + 0.11) - 0.022
-    geomagnetic_latitude = latitude + angular_offset * math.cos(azimuth)
-    geomagnetic_latitude = max(
-        -GEOMAGNETIC_LIMIT, min(GEOMAGNETIC_LIMIT, geomagnetic_latitude)
+    pierce_latitude = latitude + angular_offset * math.cos(azimuth)
+    pierce_latitude = max(-GEOMAGNETIC_LIMIT, min(GEOMAGNETIC_LIMIT, pierce_latitude))
+    pierce_longitude = longitude + (
+        angular_offset * math.sin(azimuth) / math.cos(pierce_latitude * math.pi)
     )
-    geomagnetic_longitude = longitude + (
-        angular_offset * math.sin(azimuth) / math.cos(geomagnetic_latitude * math.pi)
-    )
-    return geomagnetic_latitude, geomagnetic_longitude
+    return pierce_latitude, pierce_longitude
 
 
 def vertical_delay_seconds(
@@ -118,13 +116,13 @@ def vertical_delay_seconds(
     gps_seconds: float,
 ) -> float:
     """Klobuchar vertical ionospheric delay in seconds at L1."""
-    geomagnetic_latitude, geomagnetic_longitude = geomagnetic_coordinates(
+    pierce_latitude, pierce_longitude = geomagnetic_coordinates(
         latitude, longitude, elevation, azimuth
     )
-    magnetic_latitude = geomagnetic_latitude + 0.064 * math.cos(
-        math.pi * (geomagnetic_longitude - 1.617)
+    magnetic_latitude = pierce_latitude + 0.064 * math.cos(
+        math.pi * (pierce_longitude - 1.617)
     )
-    local_seconds = (43_200.0 * geomagnetic_longitude + gps_seconds) % DAY_SECONDS
+    local_seconds = (43_200.0 * pierce_longitude + gps_seconds) % DAY_SECONDS
     period = coefficients.period(magnetic_latitude)
     amplitude = coefficients.amplitude(magnetic_latitude)
     phase = 2.0 * math.pi * (local_seconds - PEAK_LOCAL_SECONDS) / period

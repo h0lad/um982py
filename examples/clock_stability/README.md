@@ -21,16 +21,23 @@ python -m examples.clock_stability --replay /tmp/time.bin
 
 ## Inputs and results
 
-The analysis needs at least 128 valid TIME samples at regular intervals. Short
-or invalid captures produce an `insufficient_data` report and exit status 1.
+The analysis needs at least 128 valid TIME samples at regular intervals. The
+default live duration allows 128 samples at the requested interval. Short or
+invalid captures produce an `insufficient_data` report and exit status 1.
 
 ## Understanding the result
 
 Allan deviation describes clock frequency variation over different averaging
 times. `phase_deviation` is tau multiplied by frequency Allan deviation, in
-seconds. It is not time deviation (TDEV), which requires modified Allan
-deviation.
+seconds. Time deviation (TDEV) uses modified Allan deviation.
+
+The overlapping results give the number of second differences used at each
+averaging time. Confidence bounds require an estimate of the effective degrees
+of freedom, which depend on the noise process and correlations between terms.
+The fitted slope is a heuristic noise classification. White and flicker
+phase modulation can have the same Allan deviation slope.
 
 ## References
 
-Riley (2008), NIST SP 1065.
+[Riley (2008), NIST SP 1065](https://doi.org/10.6028/NIST.SP.1065),
+sections 5.2.4 and 5.3, and Tables 29–30 for the numerical reference.

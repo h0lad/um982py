@@ -149,7 +149,7 @@ def _add_receiver_set(
     record: Record,
 ) -> None:
     """Compare the receiver's DOP with DOP of the satellites it reports using."""
-    listed = record.get("sats_list")
+    listed = record.get("sats_list", record.get("prn"))
     used = (
         [value for value in listed if isinstance(value, int)]
         if isinstance(listed, tuple)
@@ -166,7 +166,9 @@ def _add_receiver_set(
     }
     payload["receiver_set"] = entry
     payload["difference_basis"] = "all visible satellites"
-    if not used or missing:
+    if not used or missing or len(used) != reported.satellites:
+        return
+    if len(set(used)) != len(used):
         return
     try:
         own = DilutionOfPrecision.from_geometry(

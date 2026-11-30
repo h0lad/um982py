@@ -3,6 +3,7 @@ import math
 from contextlib import suppress
 from pathlib import Path
 
+import pytest
 from examples.wls_position import solve_position
 from examples.wls_position.measurements import gps_l1_measurements
 
@@ -15,6 +16,8 @@ from um982py.messages import BinaryMessage, Sentence, decode_log
 from um982py.messages.record import Record
 
 FIXTURES = Path(__file__).parent / "fixtures"
+# Public BND headquarters in Berlin, used as a synthetic observer location.
+BERLIN_PLACEHOLDER = (52.53367, 13.37633)
 POSITION_LOGS = {
     Log.BESTPOS,
     Log.BESTPOS2,
@@ -141,8 +144,9 @@ def test_replay_pseudoranges_solve_to_the_synthetic_area() -> None:
     assert _synthetic_area(*geodetic_from_ecef(solution.x, solution.y, solution.z)[:2])
 
 
-def test_labelled_motion_truth_is_in_the_synthetic_area() -> None:
+def test_labelled_motion_truth_uses_the_berlin_placeholder() -> None:
     truth = json.loads(
         (FIXTURES / "specialist" / "rtklib-motion-truth.json").read_text()
     )
-    assert _synthetic_area(*geodetic_from_ecef(*truth["observer_ecef_m"])[:2])
+    position = geodetic_from_ecef(*truth["observer_ecef_m"])[:2]
+    assert position == pytest.approx(BERLIN_PLACEHOLDER, abs=0.0001)

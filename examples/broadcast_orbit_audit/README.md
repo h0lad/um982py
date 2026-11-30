@@ -42,10 +42,12 @@ receipt times, reference prediction flags and the SP3 file's SHA-256.
 The SP3 product must cover the satellites and epochs being compared. Differences
 measure agreement with that product, not rover position accuracy.
 
-The supplied `GPSEPHA.bin` fixture contains a G17 ephemeris that differs from
-the corresponding IGS broadcast data and produces a large orbit discrepancy.
-The same coefficients appear in the receiver's binary `GPSEPHB.bin` capture.
-These captures are not independent measurements, and the cause remains unknown.
+At 16:00 GPST on 2026-10-22, the supplied `GPSEPHA.bin` fixture gives orbit
+differences below 2 m for G10, G12 and G19 against the IGS rapid SP3 product.
+G17 differs by about 4,000 km. Its `Cic` and right-ascension coefficients
+disagree with the matching IGS broadcast ephemeris (issue 129), and the
+receiver's binary `GPSEPHB.bin` capture repeats both values. The cause
+remains unknown. [IGS rapid orbit archive](https://igs.bkg.bund.de/root_ftp/IGS/products/2441/)
 
 The optional SISRE score uses the GPS global-average weights
 `SISRE = sqrt((0.98 R - c dT)^2 + (A^2 + C^2)/49)`. Other constellations have
@@ -55,7 +57,7 @@ products without changing them.
 ## References
 
 - Hilla (2010), SP3-c.
-- IS-GPS-200.
-- Montenbruck, Steigenberger & Hauschild (2018), *Multi-GNSS signal-in-space
-  range error assessment - Methodology and results*, Advances in Space
-  Research 61(12), 3020-3038 (0.98 and 1/49 GPS weight factors).
+- [IS-GPS-200N](https://www.gps.gov/sites/default/files/2025-07/IS-GPS-200N.pdf),
+  Table 20-IV for GPS orbit propagation.
+- [Montenbruck, Steigenberger & Hauschild (2018), Multi-GNSS signal-in-space range error assessment](https://doi.org/10.1016/j.asr.2018.03.041),
+  Advances in Space Research 61(12), 3020–3038, for the GPS SISRE weights.

@@ -1,4 +1,5 @@
 import random
+from itertools import accumulate
 
 import pytest
 from examples.clock_stability import (
@@ -9,6 +10,7 @@ from examples.clock_stability import (
     frequency_adev,
     frequency_deviation,
     log_log_slope,
+    overlapping_adev,
     phase_adev,
 )
 
@@ -110,11 +112,23 @@ def test_classification_table_covers_the_published_slopes() -> None:
 def test_overlapping_adev_of_a_quadratic_phase_is_analytic() -> None:
     # x(t) = t^2 has the constant second difference 2 m^2, so
     # sigma^2(m) = (2 m^2)^2 / (2 m^2) = 2 m^2 for tau0 = 1 s.
-    from examples.clock_stability import overlapping_adev
-
     phase = [float(t * t) for t in range(129)]
     points = overlapping_adev(phase)
     assert [point.tau for point in points] == [1, 2, 4, 8, 16, 32]
     for point in points:
         assert point.deviation == pytest.approx(2**0.5 * point.tau)
         assert point.terms == 129 - 2 * int(point.tau)
+
+
+def test_allan_estimators_match_nist_sp_1065_tables_29_and_30() -> None:
+    frequency = (892.0, 809.0, 823.0, 798.0, 671.0, 644.0, 883.0, 903.0, 677.0)
+    # A constant frequency offset cancels from both Allan estimators.
+    offsets = list(accumulate(frequency, initial=0.0))
+    assert frequency_deviation(offsets)[:2] == [
+        (1.0, pytest.approx(91.22945, rel=1e-6)),
+        (2.0, pytest.approx(115.8082, rel=1e-6)),
+    ]
+    assert [(point.tau, point.deviation) for point in overlapping_adev(offsets)] == [
+        (1.0, pytest.approx(91.22945, rel=1e-6)),
+        (2.0, pytest.approx(85.95287, rel=1e-6)),
+    ]

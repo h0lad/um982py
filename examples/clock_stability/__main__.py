@@ -25,22 +25,20 @@ def payload_of(report: ClockStability) -> dict[str, object]:
         "noise_basis": (
             "slope of overlapping ADEV over at least three taus"
             if report.noise is not None
-            else "fewer than three overlapping taus; noise type not classified"
+            else "classification needs at least three positive overlapping ADEV points"
         ),
         "overlapping": [
             {
                 "tau": point.tau,
                 "adev": point.deviation,
-                "interval_1sigma": list(point.interval),
                 "terms": point.terms,
-                "independent_differences": point.independent,
             }
             for point in report.overlapping
         ],
         "overlapping_slope": report.overlapping_slope,
         "measurement_note": (
-            "TIME clock offsets are receiver navigation-filter estimates; short-tau "
-            "deviations are dominated by pseudorange noise, not oscillator noise."
+            "TIME clock offsets are receiver navigation-filter estimates. "
+            "Measurement noise and clock steering can contribute to their deviation."
         ),
     }
 
@@ -52,7 +50,9 @@ def _parser() -> ExampleParser:
     )
     add_receiver_arguments(parser)
     parser.add_argument(
-        "--duration", type=float, default=30.0, help="live collection time in seconds"
+        "--duration",
+        type=float,
+        help="live collection time in seconds (defaults to allow 128 samples)",
     )
     parser.add_argument("--frames", type=int, default=600, help="TIME frames to keep")
     parser.add_output_interval(default=1.0, help="TIME output interval in seconds")
@@ -81,20 +81,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Collect TIME frames and report the Allan deviation of the clock offset."""
     parser = _parser()
     args = parser.parse_args(argv)
-    if args.frames < 2 * SLOPE_BLOCKS:
-        parser.error(f"--frames must be at least {2 * SLOPE_BLOCKS}")
+    minimum_frames = 2 * SLOPE_BLOCKS
+    if args.frames < minimum_frames:
+        parser.error(f"--frames must be at least {minimum_frames}")
+    duration = (
+        args.duration
+        if args.duration is not None
+        else minimum_frames * args.interval + args.timeout
+    )
     if args.debug:
         origin = f"replay {args.replay}" if args.replay else f"receiver {args.port}"
         print(
             f"clock_stability debug: {origin}; "
-            f"duration={args.duration:g}s; interval={args.interval:g}s",
+            f"duration={duration:g}s; interval={args.interval:g}s",
             file=sys.stderr,
             flush=True,
         )
     records = capture_records(
         args,
         [Log.TIME],
-        duration=args.duration,
+        duration=duration,
         frames=args.frames,
         interval=args.interval,
         on_progress=_progress_callback() if args.debug else None,
@@ -102,7 +108,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not records:
         parser.error("capture contains no TIME records")
     invalid = sum(record["clock_status"] not in (0, "VALID") for record in records)
-    if invalid or len(records) < 2 * SLOPE_BLOCKS:
+    if invalid or len(records) < minimum_frames:
         write_json(
             {
                 "status": "insufficient_data",

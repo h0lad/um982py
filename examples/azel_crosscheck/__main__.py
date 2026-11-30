@@ -46,7 +46,7 @@ def build_payload(report: CrossCheckReport) -> dict[str, object]:
     """Render a cross-check report as JSON-ready data."""
     return {
         "status": "compared" if report.compared else "insufficient_data",
-        "epoch": report.epoch,
+        "epoch": report.epoch % WEEK_SECONDS,
         "direction_tolerance_degrees": DIRECTION_TOLERANCE_DEGREES,
         "rms_direction_error_degrees": report.rms_direction_error,
         "rms_azimuth_error_degrees": report.rms_azimuth_error,
@@ -158,7 +158,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     if first_satellite is None:
         parser.error("SATVIS2 frame carries no timestamp")
     absolute_epoch = gps_epoch(first_satellite)
-    epoch = absolute_epoch % WEEK_SECONDS
     satellite_records = tuple(
         record
         for record in satellite_records
@@ -173,7 +172,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         records_by_system,
         satellite_records,
         receiver_position(position_record),
-        epoch,
+        absolute_epoch,
     )
     print(
         f"Az/el cross-check: RMS azimuth {report.rms_azimuth_error:.3f} deg, "
@@ -181,7 +180,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"{len(report.compared)} matched satellites",
         file=sys.stderr,
     )
-    write_json(build_payload(report), args.json)
+    write_json(build_payload(report) | {"gps_seconds": absolute_epoch}, args.json)
     return 0 if report.compared else 1
 
 

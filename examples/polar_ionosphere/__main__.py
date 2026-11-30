@@ -4,7 +4,7 @@ import math
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import asdict
-from statistics import stdev
+from statistics import pstdev
 
 from examples._console import ExampleParser, add_receiver_arguments, run, write_json
 from examples._console_capture import capture_records
@@ -19,7 +19,7 @@ from um982py.messages import Record
 def main(argv: Sequence[str] | None = None) -> int:
     parser = ExampleParser(description=__doc__)
     add_receiver_arguments(parser)
-    parser.add_argument("--duration", type=float, default=300)
+    parser.add_argument("--duration", type=float, default=360)
     parser.add_output_interval(default=1)
     parser.add_argument(
         "--low-frequency",
@@ -130,7 +130,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             coverage = min(1.0, covered_s / args.roti_window_s)
             roti = (
-                stdev(x for _, _, x in rates[prn])
+                pstdev(x for _, _, x in rates[prn])
                 if len(rates[prn]) >= args.min_roti_samples
                 and coverage + 1e-12 >= args.min_roti_coverage
                 else None

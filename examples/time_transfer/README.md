@@ -86,4 +86,7 @@ corresponding BeiDou-2 report. Both support ASCII and binary reads. Use
 ## References
 
 - Kaplan & Hegarty (2017).
-- IERS leap seconds.
+- [IERS leap-second history, TAI minus UTC](https://hpiers.obspm.fr/iers/bul/bulc/Leap_Second.dat).
+  Subtract 19 seconds to obtain GPST minus UTC since the GPS epoch.
+- [IERS Bulletin C](https://data.iers.org/bulletins.php) announces upcoming
+  leap seconds. The bundled table carries the last known offset forward.

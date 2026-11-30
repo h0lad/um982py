@@ -32,7 +32,11 @@ A cycle slip or gap can invalidate an arc.
 
 ## References
 
-Colosimo, Crespi & Mazzoni (2011), VADASE.
+[Colosimo, Crespi & Mazzoni (2011), Real-time GPS seismology with a stand-alone receiver](https://doi.org/10.1029/2010JB007941).
+The replay uses synthetic carrier phase and RTKLIB broadcast satellite
+positions for a prescribed constant ECEF velocity. It checks the solver's
+geometry and clock terms under a vacuum propagation model. The paper's
+earthquake displacement comparisons use field observations.
 
 ## Replay a displacement event
 

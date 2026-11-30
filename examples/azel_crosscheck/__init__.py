@@ -12,14 +12,14 @@ from um982py.experimental.orbit import (
     azimuth_elevation,
     state_from_record,
 )
-from um982py.gnss import WEEK_SECONDS
+from um982py.gnss import BDT_GPS_SECONDS, WEEK_SECONDS, unwrap_time, wrap
+from um982py.measurement import gps_epoch
 from um982py.messages import Record
 from um982py.messages.enums import SatelliteSystem
 
 DIRECTION_TOLERANCE_DEGREES = 2.0
 ELEVATION_THRESHOLD_DEGREES = 10.0
 GLONASS_EPOCH_MILLISECONDS = 1000.0
-GPST_MINUS_BDT_SECONDS = 14.0
 GLONASS_SLOT_OFFSET = 37
 
 __all__ = [
@@ -151,18 +151,28 @@ def prn_of(record: Record, system: SatelliteSystem) -> int:
 def time_of_flight(record: Record, system: SatelliteSystem, epoch: float) -> float:
     """Seconds between an ephemeris reference time and the observation epoch.
 
-    ``epoch`` is GPST seconds of week. BDSEPH ``toe`` is BDT seconds of week:
-    it equals the broadcast value, for example 234000 s in IGS BRDC files,
-    while BDSEPH ``week`` is the GPS week. The epoch therefore moves to
-    BDT = GPST - 14 s before the subtraction.
+    Pass absolute GPST seconds to check ephemeris age across weeks. An epoch in
+    the range of a single week keeps the wrapped seconds-of-week calculation.
     """
+    offset = BDT_GPS_SECONDS if system is SatelliteSystem.BEIDOU else 0.0
     if system is SatelliteSystem.GLONASS:
-        difference = epoch - record.real("e_time") / GLONASS_EPOCH_MILLISECONDS
-    elif system is SatelliteSystem.BEIDOU:
-        difference = epoch - GPST_MINUS_BDT_SECONDS - record.real("toe")
+        reference_seconds = record.real("e_time") / GLONASS_EPOCH_MILLISECONDS
     else:
-        difference = epoch - record.real("toe")
-    return (difference + 302400) % WEEK_SECONDS - 302400
+        reference_seconds = record.real("toe")
+    if 0 <= epoch < WEEK_SECONDS:
+        return wrap(epoch - offset - reference_seconds, WEEK_SECONDS)
+    if system is SatelliteSystem.GLONASS:
+        reference = record.integer("e_week") * WEEK_SECONDS + reference_seconds
+    elif system is SatelliteSystem.GPS:
+        reference = record.integer("week") * WEEK_SECONDS + reference_seconds
+    else:
+        # Resolve Galileo GST and BeiDou BDT toe against the receive epoch,
+        # so a stale record cannot be reassigned to the observation's week.
+        reference = (
+            unwrap_time(gps_epoch(record) - offset, reference_seconds, WEEK_SECONDS)
+            + offset
+        )
+    return epoch - reference
 
 
 _CONSTELLATION_CONSTANTS: dict[SatelliteSystem, str] = {

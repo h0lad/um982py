@@ -32,10 +32,11 @@ differential code biases. They estimate TEC variation, not calibrated absolute
 TEC. Signal or lock changes, gaps and failed Doppler-phase closure split the
 carrier arcs.
 
-ROTI needs a complete five-minute arc with regular samples. The reported index
-is the sample standard deviation (`n-1` denominator) of ROT in TECU/min. Other
-processing chains use the population form, so do not compare thresholds across
-implementations without checking this. When replaying data, set `--interval` to
+ROTI needs a complete five-minute arc with regular samples. The index is the
+population standard deviation of the ROT values within the window, in TECU/min.
+At a one-second cadence, the first complete window uses 300 rates from 301
+observations. The live command collects for six minutes by default. Replay
+reads the whole capture unless you supply `--frames`. Set `--interval` to
 the recorded cadence.
 
 The slant TEC proxy is `(P_low - P_high) f_low^2 f_high^2 / (40.3 (f_high^2 -
@@ -50,7 +51,6 @@ Doppler must come from one continuous, slip-free arc.
 
 - Misra & Enge (2011), *Global Positioning System: Signals, Measurements and
   Performance*.
-- Pi et al. (1997), *Monitoring of global ionospheric irregularities using the
-  Worldwide GPS Network*, Geophysical Research Letters 24(18), 2283-2286 (ROT
-  and the five-minute ROTI definition).
+- [Pi et al. (1997), Monitoring of global ionospheric irregularities using the Worldwide GPS Network](https://doi.org/10.1029/97GL02273),
+  Geophysical Research Letters 24(18), 2283–2286.
 - [ESA Navipedia: Combining pairs of signals and clock definition](https://gssc.esa.int/navipedia/index.php/Combining_pairs_of_signals_and_clock_definition).

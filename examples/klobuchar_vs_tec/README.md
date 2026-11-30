@@ -34,6 +34,9 @@ complete match and uses the most recent recorded GPSION at or before the
 selected epoch. Supply coefficients valid for the same period. The report
 includes separate GPST timestamps for the observations, position and GPSION.
 Both live and replay modes honor the selected antenna and role swap.
+The default pairs GPS L1 with L5 on ANT1 and with L2 on ANT2. Set
+`--secondary-frequency` to `1176450000` for L5 or `1227600000` for L2
+to match your receiver's signal group.
 
 ## Understanding the result
 
@@ -51,7 +54,8 @@ point, not the observer's zenith, so the comparison remains approximate.
 
 ## References
 
-- Klobuchar (1987), *Ionospheric Time-Delay Algorithm for Single-Frequency GPS
-  Users*, IEEE Trans. Aerospace and Electronic Systems 23(3), 325-331.
-- IS-GPS-200, section 20.3.3.3.3.2 (broadcast ionospheric correction algorithm).
+- [Klobuchar (1987), Ionospheric Time-Delay Algorithm for Single-Frequency GPS Users](https://doi.org/10.1109/TAES.1987.310829),
+  IEEE Transactions on Aerospace and Electronic Systems 23(3), 325–331.
+- [IS-GPS-200N](https://www.gps.gov/sites/default/files/2025-07/IS-GPS-200N.pdf),
+  section 20.3.3.5.2.5 and Figure 20-4 for the broadcast ionospheric model.
 - [ESA Navipedia: Klobuchar ionospheric model](https://gssc.esa.int/navipedia/index.php/Klobuchar_Ionospheric_Model).

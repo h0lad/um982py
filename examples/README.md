@@ -13,6 +13,21 @@ measurements before their results support an accuracy or physical claim. Short
 fixtures exercise decoding and integration, but an occupation, continuous
 carrier arc or controlled campaign requires its own field data.
 
+Run the example replays, published numerical comparisons and fixture location
+checks from the repository root:
+
+```bash
+python -m pytest tests/examples tests/test_igs_ground_truth.py \
+    tests/test_external_references.py tests/test_fixture_location_privacy.py
+```
+
+The RTKLIB motion replay uses prescribed motion around a synthetic observer
+near the public BND headquarters in Berlin. The IGS orbit checks compare
+selected broadcast ephemerides with published precise satellite positions.
+These references validate different parts of the processing chain. A live
+receiver comparison can establish decoding and agreement between solutions,
+while field accuracy requires a surveyed reference.
+
 Run live examples through a local serial device or a transparent UART gateway
 specified as `--port tcp://host:port`. Configure the gateway's UART baud
 rate separately, since `--baud` applies only to local serial devices.

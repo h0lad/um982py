@@ -35,7 +35,8 @@ the receiver fix as its reference.
 The solver uses one independent GPS L1 measurement per satellite and one
 receiver clock state. Its Python API rejects duplicate satellites and mixed
 constellations, and a multi-constellation solver needs inter-system bias
-states.
+states. This example needs at least five satellites for detection and six for
+exclusion so the remaining solution still has a residual degree of freedom.
 
 The legacy `protection_levels.hpl` and `vpl` fields contain the maximum
 single-fault position-error slopes multiplied by the square root of the
@@ -55,6 +56,7 @@ Exit code 0 means the report was computed. Inspect both fields.
 
 ## References
 
-Brown (1992), Baseline GPS RAIM.
-
-[ESA Navipedia: RAIM fundamentals](https://gssc.esa.int/navipedia/index.php/RAIM_Fundamentals).
+- [Brown (1992), A Baseline GPS RAIM Scheme](https://doi.org/10.1002/j.2161-4296.1992.tb02278.x).
+- [NIST upper-tail chi-square critical values](https://www.itl.nist.gov/div898/handbook/eda/section3/eda3674.htm).
+- [FAA AIP ENR 4.1](https://www.faa.gov/Air_traffic/Publications/atpubs/aip_html/part2_enr_section_4.1.html),
+  minimum satellite counts for RAIM with and without fault exclusion.

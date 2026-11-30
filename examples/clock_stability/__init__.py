@@ -69,14 +69,6 @@ class OverlappingPoint:
     deviation: float
     terms: int
     """Overlapping second differences in the estimate."""
-    independent: int
-    """Non-overlapping second differences, used for the simple interval."""
-
-    @property
-    def interval(self) -> tuple[float, float]:
-        """Simple one-sigma interval deviation * (1 -/+ 1/sqrt(independent))."""
-        half = self.deviation / math.sqrt(self.independent)
-        return max(0.0, self.deviation - half), self.deviation + half
 
 
 def overlapping_adev(
@@ -85,8 +77,8 @@ def overlapping_adev(
     """Overlapping ADEV from a phase series at octave averaging factors.
 
     sigma^2(m tau0) = sum (x[i+2m] - 2 x[i+m] + x[i])^2 / (2 (m tau0)^2 (N - 2m)),
-    for factors up to (N - 1) // 4 so each tau keeps at least three
-    non-overlapping second differences.
+    for factors up to (N - 1) // 4, leaving at least four full averaging
+    intervals at every tau.
     """
     if not math.isfinite(tau0) or tau0 <= 0:
         raise ValueError("tau0 must be finite and positive")
@@ -105,7 +97,6 @@ def overlapping_adev(
                 tau=tau,
                 deviation=math.sqrt(total / (2 * tau * tau * terms)),
                 terms=terms,
-                independent=(count - 1) // factor - 1,
             )
         )
         factor *= 2

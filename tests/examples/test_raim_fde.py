@@ -49,7 +49,15 @@ def test_undetectable_satellite_fault_invalidates_protection_levels() -> None:
             1,
         )
     )
-    result = raim_fde(observations, (x, 0, 0, 0), max_exclusions=0)
+    probability = 1e-20
+    result = raim_fde(
+        observations,
+        (x, 0, 0, 0),
+        false_alarm_probability=probability,
+        max_exclusions=0,
+    )
+    # With two degrees of freedom the survival function is exp(-threshold / 2).
+    assert result.threshold == pytest.approx(-2 * math.log(probability))
     assert not result.integrity_passed
     assert math.isinf(result.hpl) and math.isinf(result.vpl)
 

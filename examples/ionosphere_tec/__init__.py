@@ -1,6 +1,7 @@
 """Computes slant TEC, ROT and ROTI from dual-frequency observations."""
 
 import math
+from bisect import bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass
 from itertools import pairwise
@@ -39,12 +40,13 @@ class TecSample:
 
 @dataclass(frozen=True, slots=True)
 class TecRate:
-    """Rate of TEC in TECU per minute of one satellite at one epoch."""
+    """Rate in TECU per minute over the interval ending at `epoch`."""
 
     prn: int
     epoch: float
     rate: float
     arc: int = 0
+    start_epoch: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,14 +159,16 @@ def rate_of_tec(
             minutes = (current.epoch - previous.epoch) / SECONDS_PER_MINUTE
             if minutes > 0 and (max_gap is None or minutes * 60 <= max_gap):
                 rate = (current.tec - previous.tec) / minutes
-                rates.append(TecRate(prn=prn, epoch=current.epoch, rate=rate, arc=arc))
+                rates.append(
+                    TecRate(prn, current.epoch, rate, arc, start_epoch=previous.epoch)
+                )
     return tuple(rates)
 
 
 def roti(
     rates: Sequence[TecRate], *, window_minutes: float = ROTI_WINDOW_MINUTES
 ) -> tuple[TecIndex, ...]:
-    """ROTI in TECU per minute: the standard deviation of ROT in five minutes."""
+    """Population standard deviation of ROT over a complete window, in TECU/min."""
     if not math.isfinite(window_minutes) or window_minutes <= 0:
         raise ValueError("window_minutes must be positive")
     by_prn: dict[tuple[int, int], list[TecRate]] = {}
@@ -174,31 +178,37 @@ def roti(
     window_seconds = window_minutes * SECONDS_PER_MINUTE
     for (prn, arc), group in sorted(by_prn.items()):
         ordered = sorted(group, key=lambda rate: rate.epoch)
-        intervals = [b.epoch - a.epoch for a, b in pairwise(ordered)]
+        ends = [rate.epoch for rate in ordered]
+        intervals = [b - a for a, b in pairwise(ends)]
         positive = [interval for interval in intervals if interval > 0]
         if not positive:
             continue
         cadence = median(positive)
         cadence_tolerance = max(0.02, cadence * 0.05)
-        for current in ordered:
-            window = [
-                rate
-                for rate in ordered
-                if current.epoch - window_seconds <= rate.epoch <= current.epoch
-            ]
+        for last, current in enumerate(ordered):
+            cutoff = current.epoch - window_seconds
+            first = bisect_right(ends, cutoff + 1e-6, hi=last + 1)
+            if first >= last:
+                continue
+            start = ordered[first].start_epoch
+            if start is None:
+                start = ends[first] - cadence
             if (
-                len(window) > 1
-                and current.epoch - window[0].epoch >= window_seconds - 1e-6
+                start <= cutoff + 1e-6
+                and abs(ends[first] - start - cadence) <= cadence_tolerance
                 and all(
-                    abs(b.epoch - a.epoch - cadence) <= cadence_tolerance
-                    for a, b in pairwise(window)
+                    abs(interval - cadence) <= cadence_tolerance
+                    for interval in intervals[first:last]
                 )
             ):
                 indexes.append(
                     TecIndex(
                         prn=prn,
                         epoch=current.epoch,
-                        index=stddev([rate.rate for rate in window]),
+                        index=stddev(
+                            [rate.rate for rate in ordered[first : last + 1]],
+                            sample=False,
+                        ),
                         arc=arc,
                     )
                 )

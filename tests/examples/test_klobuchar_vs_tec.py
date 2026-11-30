@@ -18,7 +18,8 @@ from examples.klobuchar_vs_tec import (
 
 from um982py.commands import Log
 from um982py.geodesy import SPEED_OF_LIGHT, wavelength
-from um982py.gnss import F_L1, IONOSPHERE_CONSTANT, TECU
+from um982py.gnss import F_L1, F_L2, IONOSPHERE_CONSTANT, TECU
+from um982py.messages import Record
 from um982py.protocol import StreamDecoder
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "captures-live"
@@ -167,6 +168,35 @@ def test_measured_vertical_delay_recovers_an_injected_slant_tec() -> None:
 def test_unpaired_observations_yield_no_measured_delay() -> None:
     single = injected_observations(INJECTED_TEC)[:1]
     assert measured_vertical_delay(single, 45.0) is None
+
+
+def test_l2_code_pair_uses_the_l2_frequency_in_the_delay() -> None:
+    from examples.klobuchar_vs_tec.__main__ import gps_pairs
+
+    raw = Record(
+        "RANGEH",
+        (
+            (
+                "observations",
+                tuple(
+                    Record(
+                        "observation",
+                        (
+                            ("prn", 7),
+                            ("tracking_status", (signal << 21) | (1 << 12)),
+                            ("pseudorange", GEOMETRY_METRES + metres),
+                            ("carrier_phase", 0),
+                        ),
+                    )
+                    for signal, metres in ((0, 0.0), (17, 3.0))
+                ),
+            ),
+        ),
+    )
+    assert gps_pairs(raw) == {}
+    pair = gps_pairs(raw, F_L2)[7]
+    expected = 3 / ((1575.42 / 1227.60) ** 2 - 1)
+    assert measured_vertical_delay(pair, 90) == pytest.approx(expected / 1.000432)
 
 
 def test_invalid_elevation_is_rejected() -> None:

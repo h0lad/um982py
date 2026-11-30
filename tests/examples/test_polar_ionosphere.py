@@ -1,4 +1,5 @@
 import json
+import math
 from pathlib import Path
 
 import pytest
@@ -68,7 +69,11 @@ def test_roti_coverage_and_missing_frequency_reset(
     assert timeline[3]["roti_window_coverage"] == 0.75
     assert timeline[3]["code_roti_tecu_per_min"] is None
     assert timeline[4]["roti_window_coverage"] == 1
-    assert timeline[4]["code_roti_tecu_per_min"] is not None
+    # The four range differences are 1, 3, 5 and 7 m/s.
+    metres_per_tecu = 40.3e16 * (1 / 1176450000**2 - 1 / 1575420000**2)
+    assert timeline[4]["code_roti_tecu_per_min"] == pytest.approx(
+        60 * math.sqrt(5) / metres_per_tecu
+    )
     assert timeline[6]["code_rot_tecu_per_min"] is None
     assert timeline[6]["roti_rate_samples"] == 0
     assert timeline[9]["code_roti_tecu_per_min"] is None

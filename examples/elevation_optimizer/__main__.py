@@ -53,10 +53,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--max-pdop",
         type=float,
         default=6.0,
-        help=(
-            "maximum acceptable PDOP with one clock per constellation "
-            "(default 6; a large value such as 1000 bounds only the satellite count)"
-        ),
+        help="maximum PDOP with one clock per constellation (default 6)",
     )
     parser.add_argument(
         "--duration", type=float, default=5.0, help="live collection time in seconds"

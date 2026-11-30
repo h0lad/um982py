@@ -28,35 +28,32 @@ from um982py.capture import (
 )
 from um982py.commands import Log
 from um982py.geodesy import geodetic_from_ecef
-from um982py.gnss import F_L1, F_L5, WEEK_SECONDS
+from um982py.gnss import F_L1, F_L2, F_L5, WEEK_SECONDS
 from um982py.measurement import gps_epoch
-from um982py.messages import (
-    Record,
-)
-
-GPS_L1_SIGNAL_TYPE = 0
-GPS_L5_SIGNAL_TYPE = 14
-SATELLITE_SYSTEM_SHIFT = 16
-SATELLITE_SYSTEM_MASK = 0b111
-SIGNAL_TYPE_SHIFT = 21
-SIGNAL_TYPE_MASK = 0b11111
+from um982py.messages import Record
 
 
-def gps_pairs(record: Record) -> dict[int, tuple[Observation, Observation]]:
-    """L1/L5 observation pair of every dual-frequency GPS satellite."""
-    by_prn: dict[int, dict[int, Observation]] = {}
-    for observation, frequency in gps_signals(record, phase=False):
-        signal = GPS_L1_SIGNAL_TYPE if frequency == F_L1 else GPS_L5_SIGNAL_TYPE
-        by_prn.setdefault(observation.integer("prn"), {})[signal] = Observation(
-            prn=observation.integer("prn"),
-            frequency_hz=(F_L1 if signal == GPS_L1_SIGNAL_TYPE else F_L5),
+def gps_pairs(
+    record: Record, secondary_frequency: float = F_L5
+) -> dict[int, tuple[Observation, Observation]]:
+    """GPS L1 observations paired with the selected L2 or L5 carrier."""
+    if secondary_frequency not in (F_L2, F_L5):
+        raise ValueError("secondary GPS carrier must be L2 or L5")
+    by_prn: dict[int, dict[float, Observation]] = {}
+    for observation, frequency in gps_signals(
+        record, (F_L1, secondary_frequency), phase=False
+    ):
+        prn = observation.integer("prn")
+        by_prn.setdefault(prn, {})[frequency] = Observation(
+            prn=prn,
+            frequency_hz=frequency,
             pseudorange=observation.real("pseudorange"),
             carrier_phase=observation.real("carrier_phase"),
         )
     return {
-        prn: (signals[GPS_L1_SIGNAL_TYPE], signals[GPS_L5_SIGNAL_TYPE])
+        prn: (signals[F_L1], signals[secondary_frequency])
         for prn, signals in by_prn.items()
-        if GPS_L1_SIGNAL_TYPE in signals and GPS_L5_SIGNAL_TYPE in signals
+        if F_L1 in signals and secondary_frequency in signals
     }
 
 
@@ -136,6 +133,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     add_receiver_arguments(parser)
     parser.add_argument(
+        "--secondary-frequency",
+        type=float,
+        choices=(F_L2, F_L5),
+        help="second GPS carrier in Hz, defaulting to L5 on ANT1 and L2 on ANT2",
+    )
+    parser.add_argument(
         "--ionosphere",
         type=Path,
         default=None,
@@ -169,6 +172,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="maximum receiver position epoch offset in seconds",
     )
     args = parser.parse_args(argv)
+    range_log = selected_log(args, Log.RANGE)
+    secondary_frequency = args.secondary_frequency
+    if secondary_frequency is None:
+        secondary_frequency = F_L2 if range_log.wire is Log.RANGEH else F_L5
     debug_header(args, "klobuchar_vs_tec")
     if args.replay is None:
         captured = capture_records(
@@ -195,7 +202,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         position_frames = (
             read_frames(args.position) if args.position is not None else range_frames
         )
-        range_records = decode_records(range_frames, selected_log(args, Log.RANGE))
+        range_records = decode_records(range_frames, range_log)
         ionosphere = decode_records(ionosphere_frames, Log.GPSION)
         satellites = decode_records(satvis_frames, Log.SATVIS2)
         positions = tuple(
@@ -216,7 +223,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         record
         for record in range_records
         if gps_epoch(record) >= coefficient_epochs[0]
-        and gps_geometry.get(gps_epoch(record), {}).keys() & gps_pairs(record).keys()
+        and gps_geometry.get(gps_epoch(record), {}).keys()
+        & gps_pairs(record, secondary_frequency).keys()
     )
     range_record, position = select_position_pair(
         eligible, positions, args.position_tolerance
@@ -229,7 +237,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         latitude, longitude, _ = geodetic_from_ecef(
             position.real("p_x"), position.real("p_y"), position.real("p_z")
         )
-    pairs = gps_pairs(range_record)
+    pairs = gps_pairs(range_record, secondary_frequency)
     epoch = gps_epoch(range_record.message) % WEEK_SECONDS
     gps_seconds = gps_epoch(range_record)
     coefficient_epoch = coefficient_epochs[
@@ -244,6 +252,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         gps_geometry[gps_seconds],
     )
     payload["gps_seconds"] = gps_seconds
+    payload["secondary_frequency_hz"] = secondary_frequency
     payload["position_gps_seconds"] = gps_epoch(position)
     payload["ionosphere_gps_seconds"] = coefficient_epoch
     sigma_fields = (

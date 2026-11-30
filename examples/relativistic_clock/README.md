@@ -38,8 +38,8 @@ needed.
 and receiver-clock displacement. The report contains only differences
 between the two solutions, never the position itself. `gps_terms_used`
 lists the term that each satellite contributed. `orbit_amplitudes` ranks
-every received orbit by its peak term `2 √(μA) e / c²`, which is reached a
-quarter orbit from perigee.
+every received orbit by its peak term `2 √(μA) e / c²`. The extrema occur
+at eccentric anomalies of 90° and 270°.
 
 ## Understanding the result
 
@@ -58,5 +58,5 @@ relativistic rate and does not need a user correction.
 
 - [IS-GPS-200N, section 20.3.3.3.3.1](https://www.gps.gov/sites/default/files/2025-07/IS-GPS-200N.pdf)
 - [Galileo OS SIS ICD v2.2, section 5.1.4](https://www.gsc-europa.eu/sites/default/files/sites/all/files/Galileo_OS_SIS_ICD_v2.2.pdf)
-- Ashby (2003), *Relativity in the Global Positioning System*, Living
-  Reviews in Relativity 6, 1.
+- [Ashby (2003), Relativity in the Global Positioning System](https://doi.org/10.12942/lrr-2003-1),
+  equation 38 for the eccentricity correction.

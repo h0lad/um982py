@@ -35,16 +35,17 @@ equally to live and replayed positions.
 
 Match position, orbit and visibility data by time and satellite. The example
 chooses the nearest ephemeris reference time per satellite within 30 minutes
-for GLONASS or two hours for the other constellations. It uses a 2° separation
+for GLONASS or two hours for the other constellations, using absolute weeks for
+the age check. It uses a 2° separation
 between lines of sight for the tolerance check so that azimuth near the zenith
 does not dominate the result. Raw azimuth and elevation residuals are still
 reported. Supply healthy ephemerides for the observation week.
 No matched satellites returns `insufficient_data` and exit code 1.
 
 Propagation uses each constellation's ICD constants, the BeiDou GEO rotation
-and the available Galileo F/NAV or I/NAV clock set. Constellation time systems
-are not converted: verify the BDT/UTC(SU) to GPST offset before comparing
-computed and receiver-reported angles for BeiDou or GLONASS.
+and the available Galileo F/NAV or I/NAV clock set. BeiDou's BDT reference time
+is converted using the nominal 14-second offset to GPST. For GLONASS the
+example uses the GPST week and millisecond-of-week supplied by GLOEPH.
 
 ## References
 
