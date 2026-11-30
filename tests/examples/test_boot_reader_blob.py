@@ -8,12 +8,12 @@ from examples.inav_page_capture.__main__ import DEFAULT_READER, build_parser
 READER = Path(__file__).resolve().parents[2] / "tools" / "boot-reader"
 BLOB = READER / "reader.bin"
 
-READER_SHA256 = "7ed2e04d4f78add28a58821880e2cb270012dc0ebd76a5343a8b6d63eb7b7358"
+READER_SHA256 = "fdcca8947a8bcdac61b59891b9f178aced34becb282d32d4b91d22e8f6441a6f"
 
 
 def test_reader_image_is_shipped_and_pinned() -> None:
     assert BLOB.is_file()
-    assert BLOB.stat().st_size == 380
+    assert BLOB.stat().st_size == 1032
     digest = hashlib.sha256(BLOB.read_bytes()).hexdigest()
     assert digest == READER_SHA256
 
@@ -23,12 +23,14 @@ def test_reader_source_is_shipped_next_to_the_image() -> None:
     assert source.is_file()
     text = source.read_text(encoding="ascii")
     assert "NDS32" in text
-    assert "UM982RAM1" in text
+    assert "UM982RAM2" in text
+    assert "LZ4" in text
     assert "0x200000" in text
 
 
-def test_reader_directory_keeps_only_image_and_source() -> None:
+def test_reader_directory_keeps_image_source_and_build_script() -> None:
     assert sorted(path.name for path in READER.iterdir()) == [
+        "build.py",
         "reader.bin",
         "um982_ram_reader.S",
     ]

@@ -16,8 +16,6 @@ from um982py.gnss import (
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from um982py.experimental.boot_memory import BootMemoryReader
-
 __all__ = [
     "DSP_EPHEMERIS_MEMORY_WINDOWS",
     "DSP_GLONASS_PROPAGATION_WINDOW",
@@ -28,8 +26,6 @@ __all__ = [
     "earth_fixed_state",
     "extract_dsp_ephemerides",
     "extract_dsp_glonass_propagation",
-    "read_dsp_ephemeris_windows",
-    "read_dsp_glonass_propagation_windows",
 ]
 
 _KEPLER_TABLES = (
@@ -375,22 +371,6 @@ def _glonass(satellite_id: int, rec: bytes) -> DspGlonassEphemeris | None:
         ft=rec[0x04] & 0x07,
         flags=rec[0x02] & 0x0F,
     )
-
-
-def read_dsp_ephemeris_windows(reader: BootMemoryReader) -> dict[str, bytes]:
-    """Read the broadcast-ephemeris tables without exposing their addresses."""
-    return {
-        name: reader.read_range(address, length)
-        for name, address, length in DSP_EPHEMERIS_MEMORY_WINDOWS
-    }
-
-
-def read_dsp_glonass_propagation_windows(
-    reader: BootMemoryReader,
-) -> dict[str, bytes]:
-    """Read the GLONASS propagation state window."""
-    name, address, length = DSP_GLONASS_PROPAGATION_WINDOW
-    return {name: reader.read_range(address, length)}
 
 
 def extract_dsp_glonass_propagation(

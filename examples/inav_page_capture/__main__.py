@@ -9,7 +9,13 @@ from hashlib import sha256
 from math import isfinite
 from pathlib import Path
 
-from examples._console import ExampleParser, add_receiver_arguments, run, write_json
+from examples._console import (
+    ExampleParser,
+    add_receiver_arguments,
+    restoration_report,
+    run,
+    write_json,
+)
 from examples.inav_page_capture import (
     render_campaign,
     render_gps_ring,
@@ -30,7 +36,6 @@ from um982py.experimental import (
     PageWindowAudit,
     assemble_gps_ephemeris,
     capture_inav_campaign,
-    capture_inav_pages,
     collect_has_page_sets,
     extract_beidou_nav,
     extract_galileo_fnav,
@@ -43,7 +48,6 @@ from um982py.experimental import (
     replay_sar_stream,
     verify_osnma_stream,
 )
-from um982py.state import preserved_receiver_state
 
 DEFAULT_READER = (
     Path(__file__).resolve().parents[2] / "tools" / "boot-reader" / "reader.bin"
@@ -115,10 +119,10 @@ def build_parser() -> ExampleParser:
         help="number of boot-menu snapshots, where two or more allow word assembly",
     )
     parser.add_argument(
-        "--pause",
+        "--interval",
         type=float,
-        default=5.0,
-        help="seconds between snapshots so page parts advance",
+        default=20.0,
+        help="seconds between snapshot starts; the receiver navigates in between",
     )
     return parser
 
@@ -413,8 +417,8 @@ def main() -> int:
             "path of the RAM-resident reader image "
             "(tools/boot-reader/reader.bin in this repository)"
         )
-    if args.snapshots < 1 or not isfinite(args.pause) or args.pause < 0:
-        parser.error("--snapshots must be positive and --pause finite and nonnegative")
+    if args.snapshots < 1 or not isfinite(args.interval) or args.interval <= 0:
+        parser.error("--snapshots and --interval must be positive and finite")
 
     archive: list[dict[str, object]] = []
     directory: Path | None = args.save_tracking
@@ -434,28 +438,16 @@ def main() -> int:
             archive.append(_save_tracking(directory, len(archive) + 1, snapshot))
 
     # Each snapshot restarts the application, which reloads the saved
-    # configuration; runtime settings are captured first and restored after.
-    with preserved_receiver_state(args.port, args.baud) as preserved:
-        if args.snapshots > 1:
-            campaign = capture_inav_campaign(
-                args.port,
-                helper=helper,
-                baud=args.baud,
-                snapshots=args.snapshots,
-                pause_seconds=args.pause,
-                on_snapshot=archive_snapshot if directory is not None else None,
-            )
-        else:
-            snapshot = capture_inav_pages(args.port, helper=helper, baud=args.baud)
-            archive_snapshot(snapshot)
-            campaign = InavCampaign((snapshot,))
-    restoration = preserved.restoration
-    runtime_state: dict[str, object] = {
-        "restored": preserved.restored,
-        "differences": [] if restoration is None else list(restoration.differences),
-        "errors": ([] if restoration is None else list(restoration.errors))
-        + ([] if preserved.error is None else [preserved.error]),
-    }
+    # configuration; the campaign restores the runtime settings after each.
+    campaign = capture_inav_campaign(
+        args.port,
+        helper=helper,
+        baud=args.baud,
+        snapshots=args.snapshots,
+        interval=args.interval,
+        on_snapshot=archive_snapshot if directory is not None else None,
+    )
+    runtime_state = restoration_report(campaign.restoration, campaign.stopped)
     _write_snapshot_report(
         campaign,
         args.json,
@@ -464,7 +456,7 @@ def main() -> int:
         archive=archive,
         runtime_state=runtime_state,
     )
-    return 0 if preserved.restored else 2
+    return 0 if runtime_state["restored"] else 2
 
 
 if __name__ == "__main__":

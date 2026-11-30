@@ -3,7 +3,7 @@
 from struct import pack_into
 
 from um982py.experimental import (
-    DSP_SATELLITE_STATE_FILES,
+    DSP_SATELLITE_STATE_WINDOWS,
     extract_dsp_satellite_positions,
 )
 
@@ -15,7 +15,8 @@ def test_extract_satellite_positions_from_each_constellation_table() -> None:
         "beidou_state": 63 * 0x78,
         "glonass_state": 32 * 0x78,
     }
-    regions = {name: bytearray(lengths[name]) for name in DSP_SATELLITE_STATE_FILES}
+    assert {name: size for name, _, size in DSP_SATELLITE_STATE_WINDOWS} == lengths
+    regions = {name: bytearray(size) for name, _, size in DSP_SATELLITE_STATE_WINDOWS}
     expected = (
         (
             "gps_state",

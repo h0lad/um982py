@@ -11,9 +11,10 @@ from examples.dsp_tracking import __main__ as cli
 from um982py.experimental import (
     DSP_EPHEMERIS_MEMORY_WINDOWS,
     DSP_RECEIVER_MEMORY_WINDOWS,
-    DSP_SATELLITE_STATE_FILES,
+    DSP_SATELLITE_STATE_WINDOWS,
     DSP_TRACKING_CLOCK_REFERENCE_WINDOW,
     DSP_TRACKING_MEMORY_WINDOWS,
+    BootMemoryReader,
 )
 
 
@@ -29,16 +30,11 @@ def test_boot_capture_and_replay(
             *DSP_RECEIVER_MEMORY_WINDOWS,
             DSP_TRACKING_CLOCK_REFERENCE_WINDOW,
             *DSP_EPHEMERIS_MEMORY_WINDOWS,
+            *DSP_SATELLITE_STATE_WINDOWS,
         )
     }
-    satellite_lengths = {
-        "gps_state": 42 * 0x78,
-        "galileo_state": 36 * 0x78,
-        "beidou_state": 63 * 0x78,
-        "glonass_state": 32 * 0x78,
-    }
     satellite_state = {
-        name: bytearray(satellite_lengths[name]) for name in DSP_SATELLITE_STATE_FILES
+        name: windows[base] for name, base, _ in DSP_SATELLITE_STATE_WINDOWS
     }
     tracking_window = windows[0x318000]
     pack_into("<I", tracking_window, 0x331DF8 - 0x318000, 0x318000)
@@ -105,14 +101,11 @@ def test_boot_capture_and_replay(
         assert len(windows[address]) == size
         return bytes(windows[address])
 
-    reader.read_range.side_effect = read_range
-    monkeypatch.setattr(
-        cli,
-        "read_dsp_satellite_state_windows",
-        lambda _: {name: bytes(data) for name, data in satellite_state.items()},
-    )
+    reader.read_windows.side_effect = lambda selected: {
+        name: (base, read_range(base, size)) for name, base, size in selected
+    }
     connect = MagicMock(return_value=reader)
-    monkeypatch.setattr(cli.BootMemoryReader, "connect", connect)
+    monkeypatch.setattr(BootMemoryReader, "connect", connect)
     snapshot = tmp_path / "snapshot"
     output = tmp_path / "report.json"
     assert (

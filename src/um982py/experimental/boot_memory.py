@@ -2,20 +2,35 @@
 
 import binascii
 import struct
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import suppress
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from itertools import count
+from math import isfinite
 from pathlib import Path
 from time import monotonic, sleep
 from typing import Self
 
 import serial
 
-from um982py.errors import BootMenuError
+from um982py.errors import BootMenuError, ResponseTimeout, TransportError
+from um982py.receiver import Receiver
+from um982py.state import StateRestoration, reopen_restored, snapshot_receiver_state
 
 __all__ = [
     "BootMemoryReader",
+    "MemorySnapshot",
+    "MemoryWindow",
+    "capture_memory",
+    "follow_memory",
     "image_record",
     "sync_packet",
     "xmodem_packet",
 ]
+
+type MemoryWindow = tuple[str, int, int]
+"""A named memory window: name, base address and length in bytes."""
 
 BOOT_PROMPT = b"boot>"
 """Boot-menu prompt transmitted after every menu action."""
@@ -23,11 +38,11 @@ BOOT_PROMPT = b"boot>"
 IDENTITY_MARKER = b";UM982,"
 """Identity fragment expected in a receiver version response."""
 
-READY = b"UM982RAM1\r\n"
+READY = b"UM982RAM2\r\n"
 """Banner transmitted by the resident helper after upload."""
 
-READ_MARKER = b"URD1"
-"""Prefix of every helper read response."""
+READ_MARKER = b"URZ1"
+"""Prefix of every compressed helper read response."""
 
 HELPER_LOAD_ADDRESS = 0x200000
 """Load address of the helper image record."""
@@ -35,8 +50,8 @@ HELPER_LOAD_ADDRESS = 0x200000
 IMAGE_MAGIC = 0xA6A7A8A9
 """Image record magic of a downloadable application record."""
 
-MAX_READ_LENGTH = 4096
-"""Longest single memory read accepted by the helper."""
+MAX_READ_LENGTH = 0x10000
+"""Longest single compressed memory read accepted by the helper."""
 
 XMODEM_BLOCK = 128
 """XMODEM block size used for the helper upload."""
@@ -73,6 +88,51 @@ def image_record(payload: bytes, load_address: int = HELPER_LOAD_ADDRESS) -> byt
         "<7I", IMAGE_MAGIC, 0, load_address, len(payload), 0, 0, checksum
     )
     return header + struct.pack("<HH", binascii.crc_hqx(header, 0), 0) + payload
+
+
+def _lz4_block(read: Callable[[int], bytes], length: int) -> tuple[bytes, int]:
+    """Decode one LZ4 block of ``length`` bytes from ``read``.
+
+    Return the data and the number of block bytes consumed. The block ends
+    with the literals that complete ``length``, so no block size is needed.
+    """
+    data = bytearray()
+    used = 0
+
+    def extended(value: int) -> int:
+        nonlocal used
+        while True:
+            extra = read(1)[0]
+            used += 1
+            value += extra
+            if extra != 255:
+                return value
+
+    while True:
+        token = read(1)[0]
+        used += 1
+        literals = token >> 4
+        if literals == 15:
+            literals = extended(literals)
+        if len(data) + literals > length:
+            raise BootMenuError("Compressed read overruns the requested length")
+        data += read(literals)
+        used += literals
+        if len(data) == length:
+            return bytes(data), used
+        offset = int.from_bytes(read(2), "little")
+        used += 2
+        match = token & 15
+        if match == 15:
+            match = extended(match)
+        match += 4
+        if not 0 < offset <= len(data) or len(data) + match > length:
+            raise BootMenuError("Invalid match in compressed read")
+        start = len(data) - offset
+        if offset >= match:
+            data += data[start : start + match]
+        else:
+            data += (data[start:] * (match // offset + 1))[:match]
 
 
 def xmodem_packet(number: int, block: bytes) -> bytes:
@@ -256,20 +316,23 @@ class BootMemoryReader:
     def read(self, address: int, length: int) -> bytes:
         """Read ``length`` bytes of receiver memory at ``address``.
 
-        Requests are split into chunks accepted by the helper. Every response
-        repeats the requested range and a word sum over the returned bytes.
+        The helper compresses the range into one LZ4 block. The response
+        repeats the requested range and ends with the block size and a word
+        sum over the bytes the helper read, both checked after decoding.
         """
         if not 0 < length <= MAX_READ_LENGTH:
             raise ValueError(f"Read length must be 1..{MAX_READ_LENGTH}")
-        self._wire.send(b"M" + struct.pack("<II", address, length))
+        self._wire.send(b"Z" + struct.pack("<II", address, length))
         self._wire.until(READ_MARKER)
         returned_address, returned_length = struct.unpack("<II", self._wire.exact(8))
         if (returned_address, returned_length) != (address, length):
             raise BootMenuError(
                 f"Wrong returned range: {returned_address:#x}, {returned_length}"
             )
-        data = self._wire.exact(length)
-        checksum = struct.unpack("<I", self._wire.exact(4))[0]
+        data, used = _lz4_block(self._wire.exact, length)
+        block, checksum = struct.unpack("<II", self._wire.exact(8))
+        if block != used:
+            raise BootMenuError(f"Compressed block size mismatch at {address:#x}")
         if sum(data) & 0xFFFFFFFF != checksum:
             raise BootMenuError(f"Read checksum mismatch at {address:#x}")
         return data
@@ -280,6 +343,14 @@ class BootMemoryReader:
             chunk = min(MAX_READ_LENGTH, length - offset)
             result += self.read(address + offset, chunk)
         return bytes(result)
+
+    def read_windows(
+        self, windows: Sequence[MemoryWindow]
+    ) -> dict[str, tuple[int, bytes]]:
+        """Read named windows and return their base addresses and bytes."""
+        return {
+            name: (base, self.read_range(base, size)) for name, base, size in windows
+        }
 
     def close(self) -> None:
         """Reset the receiver and verify that the application returns."""
@@ -321,3 +392,113 @@ class BootMemoryReader:
             if b"$GN" in data or b"$GP" in data or b"#VERSION" in data:
                 return True
         return False
+
+
+@dataclass(frozen=True, slots=True)
+class MemorySnapshot:
+    """Memory windows read in one boot-menu session.
+
+    The tracking firmware does not run while the helper is resident, so all
+    windows show the state at the moment the application was reset. They
+    are read one after another, compressed, through the helper.
+    """
+
+    regions: Mapping[str, tuple[int, bytes]]
+    """Window name to base address and bytes."""
+
+    started_utc: datetime
+    """When the session asked the application to reset."""
+
+    finished_utc: datetime
+    """When the session ended after the closing reset."""
+
+    read_seconds: float
+    """Seconds spent transferring the windows."""
+
+    application_restored: bool | None
+    """Whether the application answered after the closing reset."""
+
+    restoration: StateRestoration | None = None
+    """Runtime settings restored after the restart, set by :func:`follow_memory`."""
+
+    @property
+    def data(self) -> dict[str, bytes]:
+        """Window name to bytes, without base addresses."""
+        return {name: data for name, (_, data) in self.regions.items()}
+
+
+def capture_memory(
+    port: str,
+    windows: Sequence[MemoryWindow],
+    *,
+    helper: Path,
+    baud: int = 921600,
+    boot_menu_only: bool = False,
+) -> MemorySnapshot:
+    """Enter the boot menu, read ``windows`` and restart the application."""
+    started = datetime.now(UTC)
+    with BootMemoryReader.connect(
+        port, baud, helper=helper, boot_menu_only=boot_menu_only
+    ) as reader:
+        began = monotonic()
+        regions = reader.read_windows(windows)
+        read_seconds = monotonic() - began
+    return MemorySnapshot(
+        regions,
+        started,
+        datetime.now(UTC),
+        read_seconds,
+        reader.application_restored,
+    )
+
+
+def follow_memory(
+    port: str,
+    windows: Sequence[MemoryWindow],
+    *,
+    helper: Path,
+    baud: int = 921600,
+    interval: float = 30.0,
+    snapshots: int | None = None,
+    live: Callable[[Receiver, float], None] | None = None,
+) -> Iterator[MemorySnapshot]:
+    """Yield a memory snapshot every ``interval`` seconds.
+
+    Every snapshot resets the receiver. Its runtime settings are captured
+    once before the first snapshot and restored after every restart, so the
+    application navigates with them between snapshots. Each snapshot carries
+    its :class:`~um982py.state.StateRestoration`. Between two snapshots
+    ``live`` runs with the restored application and the monotonic deadline of
+    the next snapshot, for example to poll RANGE. It must leave the runtime
+    settings unchanged. ``snapshots`` limits the count, and with ``None`` the
+    stream runs until the caller stops iterating.
+    """
+    if isinstance(interval, bool) or not isfinite(interval) or interval <= 0:
+        raise ValueError("interval must be finite and positive")
+    if snapshots is not None and (type(snapshots) is not int or snapshots < 1):
+        raise ValueError("snapshots must be a positive integer or None")
+    receiver = Receiver.connect(port, baud)
+    try:
+        before = snapshot_receiver_state(receiver)
+    finally:
+        receiver.close()
+    for index in count() if snapshots is None else range(snapshots):
+        last = index + 1 == snapshots
+        due = monotonic() + interval
+        try:
+            snapshot = capture_memory(port, windows, helper=helper, baud=baud)
+        except BootMenuError:
+            # The reader has returned the receiver to the application, which
+            # restarted without its runtime settings.
+            with suppress(TransportError, ResponseTimeout):
+                reopen_restored(port, baud, before)[0].close()
+            raise
+        receiver, restoration = reopen_restored(port, baud, before)
+        try:
+            yield replace(snapshot, restoration=restoration)
+            if live is not None and not last:
+                live(receiver, due)
+        finally:
+            receiver.close()
+        if not last:
+            sleep(max(0.0, due - monotonic()))

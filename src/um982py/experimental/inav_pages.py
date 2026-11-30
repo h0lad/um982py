@@ -3,15 +3,14 @@
 import csv
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 from enum import StrEnum
 from itertools import pairwise
-from math import isfinite
 from pathlib import Path
 from typing import Self
 
-from um982py.errors import BootMenuError
-from um982py.experimental.boot_memory import BootMemoryReader
+from um982py.errors import ResponseTimeout, TransportError
+from um982py.experimental.boot_memory import MemoryWindow, follow_memory
 from um982py.experimental.inav_coding import (
     INAV_SYNC_PATTERN,
     bits_of,
@@ -22,11 +21,13 @@ from um982py.experimental.inav_coding import (
     slice_bits,
 )
 from um982py.gnss import WEEK_SECONDS
+from um982py.state import StateRestoration
 
 __all__ = [
     "CHANNEL_STATE_WINDOW_OFFSET",
     "TRACKING_MEMORY_BASE",
     "TRACKING_MEMORY_LENGTH",
+    "TRACKING_MEMORY_WINDOW",
     "ChannelState",
     "InavPage",
     "InavPagePart",
@@ -48,7 +49,6 @@ __all__ = [
     "assemble_sar_long_rlm",
     "assemble_sar_short_rlm",
     "audit_page_windows",
-    "capture_inav_pages",
     "decode_inav_page_part",
     "decode_sar_beacon_id",
     "decode_sar_field",
@@ -66,6 +66,13 @@ TRACKING_MEMORY_BASE = 0x318000
 
 TRACKING_MEMORY_LENGTH = 0xE8000
 """Length of the receiver memory window with per-signal tracking state."""
+
+TRACKING_MEMORY_WINDOW: MemoryWindow = (
+    "tracking",
+    TRACKING_MEMORY_BASE,
+    TRACKING_MEMORY_LENGTH,
+)
+"""The per-signal tracking window as a named memory window."""
 
 GALILEO_SIGNAL = 3
 """Signal-family identifier of Galileo channels in the tracking window."""
@@ -524,32 +531,6 @@ def extract_inav_pages(
             )
         )
     return tuple(pages)
-
-
-def capture_inav_pages(
-    port: str,
-    *,
-    helper: Path,
-    baud: int = 921600,
-) -> InavSnapshot:
-    """Capture the stored Galileo pages of a running receiver.
-
-    The capture reads the tracking window through the boot-menu helper
-    protocol. Entering the boot menu pauses the application and the
-    demodulator, so the returned pages are the parts decoded at that
-    instant.
-    No flash write or erase is performed, and the closing reset restarts
-    the application from flash.
-    """
-    started = datetime.now(UTC)
-    with BootMemoryReader.connect(port, baud, helper=helper) as reader:
-        region = reader.read_range(TRACKING_MEMORY_BASE, TRACKING_MEMORY_LENGTH)
-    return InavSnapshot.from_regions(
-        {"tracking": (TRACKING_MEMORY_BASE, region)},
-        application_restored=reader.application_restored,
-        capture_started_utc=started,
-        capture_finished_utc=datetime.now(UTC),
-    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -1155,6 +1136,8 @@ class InavCampaign:
     """One snapshot per completed capture cycle."""
     stopped: str | None = None
     """Why the campaign ended before the requested snapshots, if it did."""
+    restoration: StateRestoration | None = None
+    """Runtime settings restored after the last restart of a complete campaign."""
 
     @property
     def pages(self) -> tuple[InavPage, ...]:
@@ -1244,41 +1227,46 @@ def capture_inav_campaign(
     helper: Path,
     baud: int = 921600,
     snapshots: int = 2,
-    pause_seconds: float = 5.0,
+    interval: float = 30.0,
     on_snapshot: Callable[[InavSnapshot], None] | None = None,
 ) -> InavCampaign:
-    """Capture several snapshots of the stored Galileo pages.
+    """Capture the stored Galileo pages every ``interval`` seconds.
 
     Each snapshot enters the boot menu, reads the tracking window and
-    resets the application back into navigation. ``pause_seconds`` waits
-    between snapshots so the demodulator advances to new page parts,
-    because the stored part of a channel changes with every completed
-    page. Repeated
-    snapshots therefore accumulate the even and odd parts needed for
-    checksum-verified word assembly. If given, ``on_snapshot`` runs after
-    each completed capture and before the next pause.
+    restarts the application, which navigates with its runtime settings
+    restored until the next snapshot (see :func:`follow_memory`). The
+    demodulator only runs between snapshots, and the stored part of a
+    channel changes with every completed page, so repeated snapshots
+    accumulate the even and odd parts needed for checksum-verified word
+    assembly. If given, ``on_snapshot`` runs after each snapshot.
     """
-    from time import sleep
-
-    if snapshots < 1 or not isfinite(pause_seconds) or pause_seconds < 0:
-        raise ValueError(
-            "Capture needs at least one snapshot and a finite, nonnegative pause"
-        )
     collected: list[InavSnapshot] = []
-    for index in range(snapshots):
-        if index:
-            sleep(pause_seconds)
-        try:
-            snapshot = capture_inav_pages(port, helper=helper, baud=baud)
-        except BootMenuError as error:
-            # Keep the completed snapshots. The reader has already tried to
-            # return the receiver to the application.
-            if not collected:
-                raise
-            return InavCampaign(
-                tuple(collected), stopped=f"snapshot {index + 1}: {error}"
+    restoration = None
+    try:
+        for memory in follow_memory(
+            port,
+            (TRACKING_MEMORY_WINDOW,),
+            helper=helper,
+            baud=baud,
+            interval=interval,
+            snapshots=snapshots,
+        ):
+            snapshot = InavSnapshot.from_regions(
+                memory.regions,
+                application_restored=memory.application_restored,
+                capture_started_utc=memory.started_utc,
+                capture_finished_utc=memory.finished_utc,
             )
-        collected.append(snapshot)
-        if on_snapshot is not None:
-            on_snapshot(snapshot)
-    return InavCampaign(tuple(collected))
+            collected.append(snapshot)
+            restoration = memory.restoration
+            if on_snapshot is not None:
+                on_snapshot(snapshot)
+    except (TransportError, ResponseTimeout) as error:
+        # Keep the completed snapshots. The reader has already tried to
+        # return the receiver to the application.
+        if not collected:
+            raise
+        return InavCampaign(
+            tuple(collected), stopped=f"snapshot {len(collected) + 1}: {error}"
+        )
+    return InavCampaign(tuple(collected), restoration=restoration)

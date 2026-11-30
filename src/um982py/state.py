@@ -344,19 +344,49 @@ def preserved_receiver_state(
     try:
         yield outcome
     finally:
-        outcome.error = "receiver did not answer after the restart"
-        for _ in range(attempts):
+        try:
+            receiver, outcome.restoration = reopen_restored(
+                port, baud, outcome.before, timeout=timeout, attempts=attempts
+            )
+        except (TransportError, ResponseTimeout) as error:
+            outcome.error = str(error)
+        else:
+            receiver.close()
+
+
+def reopen_restored(
+    port: str,
+    baud: int,
+    expected: ReceiverState,
+    *,
+    timeout: float = 3.0,
+    attempts: int = 20,
+) -> tuple[Receiver, StateRestoration]:
+    """Reopen the receiver after a restart and restore ``expected``.
+
+    The port is reopened once per second for up to ``attempts`` tries until
+    VERSION answers and :func:`restore_receiver_state` completes. The caller
+    closes the returned receiver.
+    """
+    error: TransportError | ResponseTimeout = ResponseTimeout(
+        "receiver did not answer after the restart"
+    )
+    for _ in range(attempts):
+        try:
+            receiver = Receiver.connect(port, baud, timeout=timeout)
+        except (TransportError, ResponseTimeout) as failure:
+            error = failure
+        else:
             try:
-                receiver = Receiver.connect(port, baud, timeout=timeout)
-                try:
-                    receiver.version()
-                    outcome.restoration = restore_receiver_state(
-                        receiver, outcome.before
-                    )
-                finally:
-                    receiver.close()
-                outcome.error = None
-                break
-            except (TransportError, ResponseTimeout) as error:
-                outcome.error = str(error)
-                sleep(1.0)
+                receiver.version()
+                restoration = restore_receiver_state(receiver, expected)
+            except (TransportError, ResponseTimeout) as failure:
+                receiver.close()
+                error = failure
+            except BaseException:
+                receiver.close()
+                raise
+            else:
+                return receiver, restoration
+        sleep(1.0)
+    raise error

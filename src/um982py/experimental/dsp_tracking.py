@@ -5,7 +5,11 @@ from math import isfinite
 from struct import unpack_from
 from typing import TYPE_CHECKING
 
-from um982py.experimental.inav_pages import TRACKING_MEMORY_BASE, TRACKING_MEMORY_LENGTH
+from um982py.experimental.inav_pages import (
+    TRACKING_MEMORY_BASE,
+    TRACKING_MEMORY_LENGTH,
+    TRACKING_MEMORY_WINDOW,
+)
 from um982py.geodesy import wavelength
 from um982py.gnss import (
     DAY_SECONDS,
@@ -26,8 +30,6 @@ from um982py.gnss import (
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from um982py.experimental.boot_memory import BootMemoryReader
-
 __all__ = [
     "DSP_TRACKING_CLOCK_REFERENCE_WINDOW",
     "DSP_TRACKING_MEMORY_WINDOWS",
@@ -35,7 +37,6 @@ __all__ = [
     "DspTrackingChannel",
     "DspTrackingObservation",
     "extract_dsp_tracking",
-    "read_dsp_tracking",
 ]
 
 _CHANNELS_PER_POSITION = 157
@@ -84,7 +85,7 @@ _ALIGNED_WINDOW_ADDRESSES = range(
 )
 
 DSP_TRACKING_MEMORY_WINDOWS = (
-    ("tracking", TRACKING_MEMORY_BASE, TRACKING_MEMORY_LENGTH),
+    TRACKING_MEMORY_WINDOW,
     ("channels", _CHANNEL_TABLE, 4 * _CHANNEL_COUNT),
     ("rf_calibration", _RF_TABLE, _RF_STRIDE * _RF_COUNT),
 )
@@ -393,13 +394,3 @@ def extract_dsp_tracking(
             )
         )
     return tuple(result)
-
-
-def read_dsp_tracking(reader: BootMemoryReader) -> tuple[DspTrackingChannel, ...]:
-    """Read and decode DSP tracking windows with an open boot-memory reader."""
-    return extract_dsp_tracking(
-        {
-            name: (base, reader.read_range(base, length))
-            for name, base, length in DSP_TRACKING_MEMORY_WINDOWS
-        }
-    )

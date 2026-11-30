@@ -1,7 +1,6 @@
 import json
 import sys
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -34,9 +33,20 @@ TRACKING_BASE = 0x3C2C00
 PAGE_STATE_BASE = 0x3E5B00
 
 
-@contextmanager
-def _restored_state(*args: object, **kwargs: object) -> Iterator[SimpleNamespace]:
-    yield SimpleNamespace(restoration=None, restored=True, error=None)
+def _campaign_of(snapshot: InavSnapshot) -> Callable[..., InavCampaign]:
+    """Stand in for a live campaign whose settings were restored."""
+
+    def capture(
+        *args: object,
+        on_snapshot: Callable[[InavSnapshot], None] | None = None,
+        **kwargs: object,
+    ) -> InavCampaign:
+        if on_snapshot is not None:
+            on_snapshot(snapshot)
+        restored = SimpleNamespace(restored=True, differences=(), errors=())
+        return InavCampaign((snapshot,), restoration=restored)
+
+    return capture
 
 
 def _snapshot() -> InavSnapshot:
@@ -75,8 +85,7 @@ def test_live_report_native_navigation(
     if option is not None:
         argv.append(option)
     monkeypatch.setattr(sys, "argv", argv)
-    monkeypatch.setattr(cli, "capture_inav_pages", lambda *args, **kwargs: _snapshot())
-    monkeypatch.setattr(cli, "preserved_receiver_state", _restored_state)
+    monkeypatch.setattr(cli, "capture_inav_campaign", _campaign_of(_snapshot()))
     gps = GpsLnavSubframe(26, 1, 3, 577038, (0x22C18D0D,), (0x8B0634,))
     glonass = GlonassFdmaString(65, 34, 11, 0x0B7EDAA35FFFFDD9EFD682)
     monkeypatch.setattr(cli, "extract_native_nav", lambda regions: ((gps,), (glonass,)))
@@ -218,8 +227,7 @@ def test_archived_tracking_replays_raw_pages_and_utc_bounds(
         capture_started_utc=started,
         capture_finished_utc=finished,
     )
-    monkeypatch.setattr(cli, "capture_inav_pages", lambda *args, **kwargs: snapshot)
-    monkeypatch.setattr(cli, "preserved_receiver_state", _restored_state)
+    monkeypatch.setattr(cli, "capture_inav_campaign", _campaign_of(snapshot))
     archive, result = tmp_path / "ram", tmp_path / "nav.json"
     monkeypatch.setattr(
         sys,

@@ -18,6 +18,7 @@ from um982py.stats import finite
 
 if TYPE_CHECKING:
     from um982py.receiver import Receiver
+    from um982py.state import StateRestoration
 
 __all__ = [
     "ExampleParser",
@@ -29,6 +30,7 @@ __all__ = [
     "experiment_parser",
     "progress_printer",
     "read_numeric_csv",
+    "restoration_report",
     "run",
     "write_json",
 ]
@@ -230,6 +232,18 @@ def validate_file_paths(arguments: Mapping[str, object]) -> None:
                         raise ValueError(
                             f"--{option} must not overwrite --{other_option} input"
                         )
+
+
+def restoration_report(
+    restoration: StateRestoration | None, error: str | None = None
+) -> dict[str, object]:
+    """Whether the runtime settings lost by a receiver restart were restored."""
+    return {
+        "restored": restoration is not None and restoration.restored,
+        "differences": [] if restoration is None else list(restoration.differences),
+        "errors": ([] if restoration is None else list(restoration.errors))
+        + ([] if error is None else [error]),
+    }
 
 
 def run(main: Callable[[], int]) -> int:

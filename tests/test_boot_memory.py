@@ -1,17 +1,19 @@
 import binascii
 import struct
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from um982py.errors import BootMenuError, TransportError
 from um982py.experimental import (
     BootMemoryReader,
+    boot_memory,
     image_record,
     sync_packet,
     xmodem_packet,
 )
-from um982py.experimental.boot_memory import _Wire
+from um982py.experimental.boot_memory import _Wire, capture_memory, follow_memory
 
 
 def test_sync_packet_scales_with_baud() -> None:
@@ -99,7 +101,7 @@ def test_connect_at_existing_boot_menu(
             b"boot>",
             b"## Ready for binary (xmodem)\r\nC",
             b"\x06",
-            b"\x06UM982RAM1\r\n",
+            b"\x06UM982RAM2\r\n",
             b"$GNGGA",
             b"#VERSION;UM982,",
         ]
@@ -115,41 +117,83 @@ def test_connect_at_existing_boot_menu(
     assert reader.application_restored is True
 
 
-def _read_response(address: int, payload: bytes, *, echo: bool = True) -> bytes:
+# Blocks produced by the helper's compressor for these inputs (bit-exact Python
+# model of the 'Z' request, cross-checked with the reference LZ4 decoder).
+LZ4_VECTORS = {
+    "short": (b"\x10\x20\x30\x40", "4010203040"),
+    "zeros": (bytes(300), "1f000100ff14500000000000"),
+    "repeat": (b"GNSS" * 8 + b"tail-12345", "4f474e5353040009a07461696c2d3132333435"),
+    "literals": (
+        bytes(range(40)),
+        "f019000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+        "2021222324252627",
+    ),
+}
+
+
+def _read_response(
+    address: int,
+    length: int,
+    block: bytes,
+    checksum: int,
+    *,
+    block_size: int | None = None,
+) -> bytes:
     return (
-        b"noise-URD1"
-        + (address if echo else 0x999999).to_bytes(4, "little")
-        + len(payload).to_bytes(4, "little")
-        + payload
-        + (sum(payload) & 0xFFFFFFFF).to_bytes(4, "little")
+        b"noise-URZ1"
+        + struct.pack("<II", address, length)
+        + block
+        + struct.pack("<II", len(block) if block_size is None else block_size, checksum)
     )
 
 
-def test_read_returns_payload_of_verified_response() -> None:
-    payload = b"\x10\x20\x30\x40"
-    reader = _reader_with([_read_response(0x400000, payload)])
-    assert reader.read(0x400000, len(payload)) == payload
+@pytest.mark.parametrize("name", LZ4_VECTORS)
+def test_read_decodes_the_compressed_block(name: str) -> None:
+    data, block = LZ4_VECTORS[name]
+    reader = _reader_with(
+        [_read_response(0x400000, len(data), bytes.fromhex(block), sum(data))]
+    )
+    assert reader.read(0x400000, len(data)) == data
+    assert reader._wire.port.writes == [b"Z" + struct.pack("<II", 0x400000, len(data))]
 
 
 def test_read_rejects_mismatched_range_echo() -> None:
-    payload = b"\x10\x20\x30\x40"
-    reader = _reader_with([_read_response(0x400000, payload, echo=False)])
+    data, block = LZ4_VECTORS["short"]
+    reader = _reader_with([_read_response(0x999999, 4, bytes.fromhex(block), 0)])
     with pytest.raises(BootMenuError, match="returned range"):
-        reader.read(0x400000, len(payload))
+        reader.read(0x400000, len(data))
 
 
 def test_read_rejects_checksum_mismatch() -> None:
-    payload = b"\x10\x20\x30\x40"
-    response = (
-        b"URD1"
-        + (0x400000).to_bytes(4, "little")
-        + len(payload).to_bytes(4, "little")
-        + payload
-        + (0).to_bytes(4, "little")
+    data, block = LZ4_VECTORS["repeat"]
+    reader = _reader_with(
+        [_read_response(0x400000, len(data), bytes.fromhex(block), 0)]
     )
-    reader = _reader_with([response])
     with pytest.raises(BootMenuError, match="checksum mismatch"):
-        reader.read(0x400000, len(payload))
+        reader.read(0x400000, len(data))
+
+
+def test_read_rejects_block_size_mismatch() -> None:
+    data, block = LZ4_VECTORS["zeros"]
+    response = _read_response(
+        0x400000, len(data), bytes.fromhex(block), sum(data), block_size=99
+    )
+    with pytest.raises(BootMenuError, match="block size"):
+        _reader_with([response]).read(0x400000, len(data))
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "000500",  # match before any output
+        "50010203040500",  # literals overrun the requested length
+        "1f0001ff",  # match overruns the requested length
+    ],
+)
+def test_read_rejects_invalid_blocks(block: str) -> None:
+    reader = _reader_with([_read_response(0x400000, 4, bytes.fromhex(block), 0)])
+    with pytest.raises(BootMenuError, match=r"overruns|Invalid match"):
+        reader.read(0x400000, 4)
 
 
 def test_read_rejects_out_of_range_length() -> None:
@@ -157,4 +201,121 @@ def test_read_rejects_out_of_range_length() -> None:
     with pytest.raises(ValueError, match="Read length"):
         reader.read(0x400000, 0)
     with pytest.raises(ValueError, match="Read length"):
-        reader.read(0x400000, 4097)
+        reader.read(0x400000, 0x10001)
+
+
+def test_read_windows_splits_requests_at_the_helper_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reader = _reader_with([])
+    requests: list[tuple[int, int]] = []
+
+    def read(address: int, length: int) -> bytes:
+        requests.append((address, length))
+        return bytes(length)
+
+    monkeypatch.setattr(reader, "read", read)
+    regions = reader.read_windows((("a", 0x318000, 0x18000), ("b", 0x13D443B0, 20)))
+    assert requests == [(0x318000, 0x10000), (0x328000, 0x8000), (0x13D443B0, 20)]
+    assert regions == {"a": (0x318000, bytes(0x18000)), "b": (0x13D443B0, bytes(20))}
+
+
+def _fake_session(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Patch the boot-menu session and receiver reconnects of follow_memory."""
+    events: list[str] = []
+
+    class Reader:
+        application_restored = True
+
+        def __enter__(self) -> Reader:
+            events.append("boot")
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            events.append("reset")
+
+        def read_windows(self, windows: object) -> dict[str, tuple[int, bytes]]:
+            events.append("read")
+            return {"w": (0x400000, b"\x01\x02")}
+
+    class Receiver:
+        def close(self) -> None:
+            events.append("close")
+
+    monkeypatch.setattr(BootMemoryReader, "connect", lambda *a, **k: Reader())
+    monkeypatch.setattr(boot_memory.Receiver, "connect", lambda *a, **k: Receiver())
+    monkeypatch.setattr(boot_memory, "snapshot_receiver_state", lambda _: "before")
+
+    def reopen(port: str, baud: int, expected: object) -> tuple[Receiver, object]:
+        assert expected == "before"
+        events.append("restore")
+        return Receiver(), SimpleNamespace(restored=True)
+
+    monkeypatch.setattr(boot_memory, "reopen_restored", reopen)
+    monkeypatch.setattr(boot_memory, "sleep", lambda _: events.append("sleep"))
+    return events
+
+
+def test_capture_memory_reads_windows_in_one_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events = _fake_session(monkeypatch)
+    snapshot = capture_memory("serial", (("w", 0x400000, 2),), helper=Path("r.bin"))
+    assert events == ["boot", "read", "reset"]
+    assert snapshot.data == {"w": b"\x01\x02"}
+    assert snapshot.application_restored is True
+    assert snapshot.restoration is None
+    assert snapshot.started_utc <= snapshot.finished_utc
+
+
+def test_follow_memory_restores_settings_and_runs_live_between_snapshots(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events = _fake_session(monkeypatch)
+    snapshots = follow_memory(
+        "serial",
+        (("w", 0x400000, 2),),
+        helper=Path("r.bin"),
+        interval=5,
+        snapshots=2,
+        live=lambda receiver, deadline: events.append("live"),
+    )
+    restored = [snapshot.restoration.restored for snapshot in snapshots]
+    assert restored == [True, True]
+    assert events == [
+        "close",
+        *("boot", "read", "reset", "restore", "live", "close", "sleep"),
+        *("boot", "read", "reset", "restore", "close"),
+    ]
+
+
+def test_follow_memory_restores_settings_after_a_failed_capture(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events = _fake_session(monkeypatch)
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise BootMenuError("no boot prompt")
+
+    monkeypatch.setattr(boot_memory, "capture_memory", fail)
+    with pytest.raises(BootMenuError, match="no boot prompt"):
+        next(follow_memory("serial", (), helper=Path("r.bin")))
+    assert events == ["close", "restore", "close"]
+
+
+@pytest.mark.parametrize(
+    ("interval", "snapshots"), [(0, None), (float("nan"), None), (1, 0), (True, 1)]
+)
+def test_follow_memory_validates_its_cadence(
+    interval: float, snapshots: int | None
+) -> None:
+    with pytest.raises(ValueError, match=r"interval|snapshots"):
+        next(
+            follow_memory(
+                "serial",
+                (),
+                helper=Path("r.bin"),
+                interval=interval,
+                snapshots=snapshots,
+            )
+        )

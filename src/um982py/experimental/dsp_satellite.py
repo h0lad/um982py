@@ -10,13 +10,10 @@ from um982py.gnss import DAY_SECONDS, WEEK_SECONDS
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from um982py.experimental.boot_memory import BootMemoryReader
-
 __all__ = [
-    "DSP_SATELLITE_STATE_FILES",
+    "DSP_SATELLITE_STATE_WINDOWS",
     "DspSatellitePosition",
     "extract_dsp_satellite_positions",
-    "read_dsp_satellite_state_windows",
 ]
 
 _RECORD_SIZE = 0x78
@@ -36,7 +33,11 @@ _SATELLITE_TABLES = (
     ("glonass_state", 0x13D5FD18, 32, "GLONASS", 65, 65),
 )
 
-DSP_SATELLITE_STATE_FILES = tuple(name for name, *_ in _SATELLITE_TABLES)
+DSP_SATELLITE_STATE_WINDOWS = tuple(
+    (name, address, _RECORD_SIZE * count)
+    for name, address, count, *_ in _SATELLITE_TABLES
+)
+"""Memory windows holding the per-constellation satellite state tables."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,14 +100,6 @@ class DspSatellitePosition:
     def diagnostic_status_bit(self) -> bool:
         """Diagnostic status bit retained in the state flags."""
         return bool(self.state_flags & 0x10)
-
-
-def read_dsp_satellite_state_windows(reader: BootMemoryReader) -> dict[str, bytes]:
-    """Read the satellite state tables without exposing their memory layout."""
-    return {
-        name: reader.read_range(address, _RECORD_SIZE * count)
-        for name, address, count, _, _, _ in _SATELLITE_TABLES
-    }
 
 
 def extract_dsp_satellite_positions(

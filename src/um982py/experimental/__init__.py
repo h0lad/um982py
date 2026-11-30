@@ -76,6 +76,10 @@ from um982py.experimental.baseband_solution import (
 )
 from um982py.experimental.boot_memory import (
     BootMemoryReader,
+    MemorySnapshot,
+    MemoryWindow,
+    capture_memory,
+    follow_memory,
     image_record,
     sync_packet,
     xmodem_packet,
@@ -125,8 +129,6 @@ from um982py.experimental.dsp_ephemeris import (
     DspKeplerEphemeris,
     extract_dsp_ephemerides,
     extract_dsp_glonass_propagation,
-    read_dsp_ephemeris_windows,
-    read_dsp_glonass_propagation_windows,
 )
 from um982py.experimental.dsp_receiver import (
     DSP_RECEIVER_MEMORY_WINDOWS,
@@ -141,10 +143,9 @@ from um982py.experimental.dsp_receiver import (
     extract_dsp_receiver_diagnostics,
 )
 from um982py.experimental.dsp_satellite import (
-    DSP_SATELLITE_STATE_FILES,
+    DSP_SATELLITE_STATE_WINDOWS,
     DspSatellitePosition,
     extract_dsp_satellite_positions,
-    read_dsp_satellite_state_windows,
 )
 from um982py.experimental.dsp_tracking import (
     DSP_TRACKING_CLOCK_REFERENCE_WINDOW,
@@ -153,7 +154,6 @@ from um982py.experimental.dsp_tracking import (
     DspTrackingChannel,
     DspTrackingObservation,
     extract_dsp_tracking,
-    read_dsp_tracking,
 )
 from um982py.experimental.ecdsa_p256 import (
     InvalidSignature,
@@ -216,6 +216,7 @@ from um982py.experimental.inav_pages import (
     SAR_FIELD_BITS,
     TRACKING_MEMORY_BASE,
     TRACKING_MEMORY_LENGTH,
+    TRACKING_MEMORY_WINDOW,
     ChannelState,
     InavCampaign,
     InavPage,
@@ -239,7 +240,6 @@ from um982py.experimental.inav_pages import (
     assemble_sar_short_rlm,
     audit_page_windows,
     capture_inav_campaign,
-    capture_inav_pages,
     decode_inav_page_part,
     decode_sar_beacon_id,
     decode_sar_field,
@@ -380,7 +380,7 @@ __all__ = [
     "DSP_EPHEMERIS_MEMORY_WINDOWS",
     "DSP_GLONASS_PROPAGATION_WINDOW",
     "DSP_RECEIVER_MEMORY_WINDOWS",
-    "DSP_SATELLITE_STATE_FILES",
+    "DSP_SATELLITE_STATE_WINDOWS",
     "DSP_TRACKING_CLOCK_REFERENCE_WINDOW",
     "DSP_TRACKING_MEMORY_WINDOWS",
     "FIRST_MESSAGE_OFFSET",
@@ -400,6 +400,7 @@ __all__ = [
     "STAGE_ACCESS",
     "TRACKING_MEMORY_BASE",
     "TRACKING_MEMORY_LENGTH",
+    "TRACKING_MEMORY_WINDOW",
     "TRACKING_MESSAGE_ID",
     "UNVERIFIED_COMMANDS",
     "VALIDITY_INTERVALS_S",
@@ -471,6 +472,8 @@ __all__ = [
     "MatchedBaseline",
     "MatchedSatellite",
     "MatchedSolution",
+    "MemorySnapshot",
+    "MemoryWindow",
     "MptDebugBlock",
     "MptDebugData",
     "MptGroupRow",
@@ -538,8 +541,8 @@ __all__ = [
     "capture_baseband",
     "capture_baseband_notices",
     "capture_inav_campaign",
-    "capture_inav_pages",
     "capture_internal_debug",
+    "capture_memory",
     "closest_access",
     "collect_dsm",
     "collect_has_page_sets",
@@ -585,6 +588,7 @@ __all__ = [
     "extract_gps_ring_subframes",
     "extract_inav_pages",
     "extract_native_nav",
+    "follow_memory",
     "gst_subframe",
     "image_record",
     "inav_crc24",
@@ -628,10 +632,6 @@ __all__ = [
     "rangecmp_output",
     "rangecmp_read",
     "rangecmp_stop",
-    "read_dsp_ephemeris_windows",
-    "read_dsp_glonass_propagation_windows",
-    "read_dsp_satellite_state_windows",
-    "read_dsp_tracking",
     "read_inav_stream_csv",
     "rec_info_enable",
     "recover_fec2_ced",

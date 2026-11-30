@@ -1,19 +1,30 @@
-"""Read DSP tracking RAM through the boot menu or replay an archived snapshot."""
+"""Read DSP tracking RAM through the boot menu, follow it, or replay a snapshot."""
 
-from collections.abc import Sequence
+import sys
+from argparse import Namespace
+from collections import Counter
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import nullcontext
-from dataclasses import asdict
-from math import degrees
+from dataclasses import asdict, dataclass
+from math import degrees, isfinite
 from pathlib import Path
+from statistics import fmean
+from time import monotonic, sleep
 
-from examples._console import ExampleParser, run, validate_file_paths, write_json
+from examples._console import (
+    ExampleParser,
+    restoration_report,
+    run,
+    validate_file_paths,
+    write_json,
+)
+from um982py.errors import ResponseTimeout, UM982Error
 from um982py.experimental import (
     DSP_EPHEMERIS_MEMORY_WINDOWS,
     DSP_RECEIVER_MEMORY_WINDOWS,
-    DSP_SATELLITE_STATE_FILES,
+    DSP_SATELLITE_STATE_WINDOWS,
     DSP_TRACKING_CLOCK_REFERENCE_WINDOW,
     DSP_TRACKING_MEMORY_WINDOWS,
-    BootMemoryReader,
     DspGalileoEphemeris,
     DspGlonassEphemeris,
     DspGlonassPropagationRecord,
@@ -21,14 +32,22 @@ from um982py.experimental import (
     DspReceiverDiagnostics,
     DspSatellitePosition,
     DspTrackingChannel,
+    MemorySnapshot,
+    MemoryWindow,
+    capture_memory,
     extract_dsp_ephemerides,
     extract_dsp_glonass_propagation,
     extract_dsp_receiver_diagnostics,
     extract_dsp_satellite_positions,
     extract_dsp_tracking,
-    read_dsp_satellite_state_windows,
+    follow_memory,
 )
-from um982py.state import PreservedState, preserved_receiver_state
+from um982py.gnss import WEEK_SECONDS
+from um982py.messages.enums import SatelliteSystem
+from um982py.receiver import Receiver
+from um982py.state import preserved_receiver_state
+
+type _Ephemeris = DspKeplerEphemeris | DspGalileoEphemeris | DspGlonassEphemeris
 
 DEFAULT_READER = (
     Path(__file__).resolve().parents[2] / "tools" / "boot-reader" / "reader.bin"
@@ -254,11 +273,7 @@ def _print_receiver_details(dsp: DspReceiverDiagnostics) -> None:
         print(f"  NOTE base=0x{base:06x} name={notice.name} text={text!r}")
 
 
-def _print_ephemerides(
-    ephemerides: Sequence[
-        DspKeplerEphemeris | DspGalileoEphemeris | DspGlonassEphemeris
-    ],
-) -> None:
+def _print_ephemerides(ephemerides: Sequence[_Ephemeris]) -> None:
     print(f"EPH n={len(ephemerides)}")
     for entry in ephemerides:
         data = asdict(entry)
@@ -278,17 +293,197 @@ def _print_glonass_propagation(
         print(f"  {_compact(asdict(record))}")
 
 
-def _runtime_state_report(preserved: PreservedState | None) -> dict[str, object] | None:
-    """Whether the runtime settings lost by the restart were restored."""
-    if preserved is None:
-        return None
-    restoration = preserved.restoration
-    return {
-        "restored": preserved.restored,
-        "differences": [] if restoration is None else list(restoration.differences),
-        "errors": ([] if restoration is None else list(restoration.errors))
-        + ([] if preserved.error is None else [preserved.error]),
+@dataclass(frozen=True, slots=True)
+class _Decoded:
+    channels: tuple[DspTrackingChannel, ...]
+    receiver: DspReceiverDiagnostics
+    satellites: tuple[DspSatellitePosition, ...] | None
+    ephemerides: tuple[
+        DspKeplerEphemeris | DspGalileoEphemeris | DspGlonassEphemeris, ...
+    ]
+    glonass_propagation: tuple[DspGlonassPropagationRecord, ...]
+
+
+def _decode(regions: Mapping[str, tuple[int, bytes]]) -> _Decoded:
+    data = {name: content for name, (_, content) in regions.items()}
+    satellites = (
+        extract_dsp_satellite_positions(data)
+        if any(name in data for name, _, _ in DSP_SATELLITE_STATE_WINDOWS)
+        else None
+    )
+    return _Decoded(
+        extract_dsp_tracking(regions),
+        extract_dsp_receiver_diagnostics(regions),
+        satellites,
+        extract_dsp_ephemerides(data),
+        extract_dsp_glonass_propagation(data),
+    )
+
+
+def _report(
+    decoded: _Decoded,
+    restored: bool | None,
+    runtime_state: dict[str, object] | None,
+) -> dict[str, object]:
+    report: dict[str, object] = {
+        "application_restored": restored,
+        "runtime_state": runtime_state,
+        "channels": [_channel_report(entry) for entry in decoded.channels],
+        "receiver_state": _receiver_report(decoded.receiver),
     }
+    if decoded.satellites is not None:
+        report["satellite_positions"] = [asdict(entry) for entry in decoded.satellites]
+    report["broadcast_ephemerides"] = [asdict(entry) for entry in decoded.ephemerides]
+    report["glonass_propagation"] = [
+        asdict(entry) for entry in decoded.glonass_propagation
+    ]
+    return report
+
+
+def _print_snapshot(decoded: _Decoded, restored: bool | None) -> None:
+    channels = decoded.channels
+    satellites = decoded.satellites or ()
+    print(f"DSP n={len(channels)} sats={len(satellites)}")
+    _print_receiver_state(decoded.receiver, restored)
+    _print_channels(channels)
+    if decoded.satellites is not None:
+        _print_satellites(satellites)
+    print("DETAIL")
+    _print_channel_details(channels)
+    _print_receiver_details(decoded.receiver)
+    _print_ephemerides(decoded.ephemerides)
+    _print_glonass_propagation(decoded.glonass_propagation)
+
+
+def _counts(names: Iterable[str]) -> str:
+    return " ".join(f"{name[:3]}={count}" for name, count in Counter(names).items())
+
+
+def _cn0(values: Sequence[float]) -> str:
+    return f"{fmean(values):.1f}/{max(values):.1f}" if values else "-"
+
+
+def _print_follow_summary(
+    index: int, memory: MemorySnapshot, decoded: _Decoded
+) -> None:
+    settings = memory.restoration is not None and memory.restoration.restored
+    print(
+        f"SNAP {index} utc={memory.started_utc:%H:%M:%S} "
+        f"read={memory.read_seconds:.2f}s settings={'yes' if settings else 'no'}"
+    )
+    _print_receiver_state(decoded.receiver, memory.application_restored)
+    channels = decoded.channels
+    phase = sum(entry.observation is not None for entry in channels)
+    print(
+        f"CH n={len(channels)} obs={phase} "
+        f"cn0={_cn0([entry.cn0_dbhz for entry in channels])} "
+        f"{_counts(entry.constellation for entry in channels)}"
+    )
+
+
+def _live_range(log: list[dict[str, object]]) -> Callable[[Receiver, float], None]:
+    """Poll RANGE once per second, which leaves the subscriptions unchanged."""
+
+    def poll(receiver: Receiver, deadline: float) -> None:
+        while deadline - monotonic() > 1.0:
+            started = monotonic()
+            try:
+                samples = receiver.range_samples()
+            except ResponseTimeout:
+                continue
+            systems = [SatelliteSystem(sample.key.system).name for sample in samples]
+            cn0 = [sample.cn0_db_hz for sample in samples]
+            satellites = {(s.key.system, s.key.prn) for s in samples}
+            tow = samples[0].epoch % WEEK_SECONDS if samples else None
+            log.append(
+                {
+                    "gps_tow_s": tow,
+                    "signals": len(samples),
+                    "satellites": len(satellites),
+                    "cn0_mean_db_hz": fmean(cn0) if cn0 else None,
+                    "cn0_max_db_hz": max(cn0) if cn0 else None,
+                    "systems": dict(Counter(systems)),
+                }
+            )
+            print(
+                f"LIVE tow={_value(tow, '.1f')} sig={len(samples)} "
+                f"sat={len(satellites)} cn0={_cn0(cn0)} {_counts(systems)}"
+            )
+            sleep(max(0.0, 1.0 - (monotonic() - started)))
+
+    return poll
+
+
+def _save_regions(directory: Path, regions: Mapping[str, tuple[int, bytes]]) -> None:
+    directory.mkdir(parents=True)
+    for name, (_, data) in regions.items():
+        (directory / f"{name}.bin").write_bytes(data)
+
+
+def _load_regions(
+    directory: Path, windows: Sequence[MemoryWindow]
+) -> dict[str, tuple[int, bytes]]:
+    regions = {}
+    satellite_names = {name for name, _, _ in DSP_SATELLITE_STATE_WINDOWS}
+    for name, base, length in windows:
+        path = directory / f"{name}.bin"
+        if name not in ("tracking", "channels") and not path.exists():
+            continue
+        data = path.read_bytes()
+        # Older archives hold 157 channel pointers and record-aligned prefixes
+        # of the GPS and GLONASS satellite tables.
+        prefix = (name == "channels" and len(data) % 4 == 0) or name in satellite_names
+        if len(data) != length and not (prefix and 0 < len(data) < length):
+            raise ValueError(f"{path} contains {len(data)} bytes, expected {length}")
+        regions[name] = (base, data)
+    return regions
+
+
+def _follow(args: Namespace, windows: Sequence[MemoryWindow]) -> int:
+    """Stream snapshots on a fixed cadence with live RANGE between them."""
+    port = args.port or "/dev/ttyUSB0"
+    reports: list[dict[str, object]] = []
+    live: list[dict[str, object]] = []
+    stopped: str | None = None
+    complete = True
+    try:
+        for index, memory in enumerate(
+            follow_memory(
+                port,
+                windows,
+                helper=args.helper,
+                baud=args.baud,
+                interval=args.interval,
+                snapshots=args.follow or None,
+                live=_live_range(live),
+            ),
+            start=1,
+        ):
+            decoded = _decode(memory.regions)
+            _print_follow_summary(index, memory, decoded)
+            if args.save_ram is not None:
+                _save_regions(args.save_ram / f"{index:04d}", memory.regions)
+            runtime_state = restoration_report(memory.restoration)
+            complete = complete and bool(
+                memory.application_restored and runtime_state["restored"]
+            )
+            report = _report(decoded, memory.application_restored, runtime_state)
+            report["snapshot"] = index
+            report["started_utc"] = memory.started_utc.isoformat()
+            report["read_seconds"] = memory.read_seconds
+            reports.append(report)
+    except KeyboardInterrupt:
+        stopped = "interrupted"
+    except UM982Error as error:
+        # Keep the completed snapshots; follow_memory has already tried to
+        # return the receiver to the application with its settings.
+        stopped = str(error)
+        print(f"error: {error}", file=sys.stderr)
+    if args.json is not None:
+        write_json({"snapshots": reports, "live": live, "stopped": stopped}, args.json)
+    if stopped == "interrupted":
+        return 130
+    return 0 if reports and complete and stopped is None else 2
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -313,6 +508,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="read per-constellation satellite ECEF state tables",
     )
+    parser.add_argument(
+        "--follow",
+        type=int,
+        metavar="N",
+        help="take N snapshots, 0 until Ctrl-C, with live RANGE between them",
+    )
+    parser.add_argument(
+        "--interval",
+        type=float,
+        default=30.0,
+        metavar="SECONDS",
+        help="seconds between snapshot starts with --follow (default: 30)",
+    )
     parser.add_argument("--json", type=Path, help="write the decoded records as JSON")
     args = parser.parse_args(argv)
 
@@ -321,124 +529,75 @@ def main(argv: Sequence[str] | None = None) -> int:
         or args.save_ram is not None
         or args.receiver_state
         or args.satellite_states
+        or args.follow is not None
     ):
         parser.error(
-            "--boot-menu, --save-ram, --receiver-state and --satellite-states "
-            "require live capture"
+            "--boot-menu, --save-ram, --receiver-state, --satellite-states and "
+            "--follow require live capture"
         )
+    if args.follow is not None and (args.follow < 0 or args.boot_menu):
+        parser.error("--follow needs N >= 0 and a running application")
+    if not isfinite(args.interval) or args.interval <= 0:
+        parser.error("--interval must be finite and positive")
     if args.save_ram is not None and args.save_ram.exists():
         parser.error("--save-ram requires a new directory")
     directory = args.replay if args.replay is not None else args.save_ram
-    windows: tuple[tuple[str, int, int], ...] = (
+    windows: tuple[MemoryWindow, ...] = (
         *DSP_TRACKING_MEMORY_WINDOWS,
         DSP_TRACKING_CLOCK_REFERENCE_WINDOW,
         *DSP_EPHEMERIS_MEMORY_WINDOWS,
     )
     if args.replay is not None or args.receiver_state:
         windows += DSP_RECEIVER_MEMORY_WINDOWS
-    if args.satellite_states and not any(name == "gps_time" for name, _, _ in windows):
-        windows += tuple(
-            item for item in DSP_RECEIVER_MEMORY_WINDOWS if item[0] == "gps_time"
-        )
-    if directory is not None:
-        ram_files = tuple(directory / f"{name}.bin" for name, _, _ in windows)
-        if args.satellite_states:
-            ram_files += tuple(
-                directory / f"{name}.bin" for name in DSP_SATELLITE_STATE_FILES
+    if args.replay is not None or args.satellite_states:
+        windows += DSP_SATELLITE_STATE_WINDOWS
+        if not any(name == "gps_time" for name, _, _ in windows):
+            windows += tuple(
+                item for item in DSP_RECEIVER_MEMORY_WINDOWS if item[0] == "gps_time"
             )
+    if directory is not None and args.follow is None:
+        ram_files = tuple(directory / f"{name}.bin" for name, _, _ in windows)
         validate_file_paths({"json": args.json, "ram_windows": ram_files})
+    if args.follow is not None:
+        return _follow(args, windows)
 
     restored = None
-    regions = {}
-    satellite_state_data = {}
     runtime_state: dict[str, object] | None = None
     if args.replay is not None:
-        for name in DSP_SATELLITE_STATE_FILES:
-            path = args.replay / f"{name}.bin"
-            if path.exists():
-                satellite_state_data[name] = path.read_bytes()
-        for name, base, length in windows:
-            path = args.replay / f"{name}.bin"
-            if name not in ("tracking", "channels") and not path.exists():
-                continue
-            data = path.read_bytes()
-            short_channel_table = (
-                name == "channels" and 0 < len(data) < length and len(data) % 4 == 0
-            )
-            if len(data) != length and not short_channel_table:
-                raise ValueError(
-                    f"{path} contains {len(data)} bytes, expected {length}"
-                )
-            regions[name] = (base, data)
+        regions = _load_regions(args.replay, windows)
     else:
         port = args.port or "/dev/ttyUSB0"
         # The boot-menu session restarts the application, which reloads the
         # saved configuration. Runtime settings are captured first and
         # restored afterwards, unless the application is not running.
         with (
-            (
-                nullcontext(None)
-                if args.boot_menu
-                else preserved_receiver_state(port, args.baud)
-            ) as preserved,
-            BootMemoryReader.connect(
+            nullcontext(None)
+            if args.boot_menu
+            else preserved_receiver_state(port, args.baud)
+        ) as preserved:
+            memory = capture_memory(
                 port,
-                args.baud,
+                windows,
                 helper=args.helper,
+                baud=args.baud,
                 boot_menu_only=args.boot_menu,
-            ) as reader,
-        ):
-            regions = {
-                name: (base, reader.read_range(base, length))
-                for name, base, length in windows
-            }
-            if args.satellite_states:
-                satellite_state_data = read_dsp_satellite_state_windows(reader)
-        restored = reader.application_restored
-        runtime_state = _runtime_state_report(preserved)
+            )
+        regions = dict(memory.regions)
+        restored = memory.application_restored
+        if preserved is not None:
+            runtime_state = restoration_report(preserved.restoration, preserved.error)
         if args.save_ram is not None:
-            args.save_ram.mkdir(parents=True)
-            for name, (_, data) in regions.items():
-                (args.save_ram / f"{name}.bin").write_bytes(data)
-            for name, data in satellite_state_data.items():
-                (args.save_ram / f"{name}.bin").write_bytes(data)
+            _save_regions(args.save_ram, regions)
 
-    channels = extract_dsp_tracking(regions)
-    dsp = extract_dsp_receiver_diagnostics(regions)
-    satellite_positions = extract_dsp_satellite_positions(satellite_state_data)
-    ephemeris_regions = {name: data for name, (_, data) in regions.items()}
-    ephemerides = extract_dsp_ephemerides(ephemeris_regions)
-    glonass_propagation = extract_dsp_glonass_propagation(ephemeris_regions)
-    print(f"DSP n={len(channels)} sats={len(satellite_positions)}")
-    _print_receiver_state(dsp, restored)
-    _print_channels(channels)
-    if satellite_state_data:
-        _print_satellites(satellite_positions)
-    print("DETAIL")
-    _print_channel_details(channels)
-    _print_receiver_details(dsp)
-    _print_ephemerides(ephemerides)
-    _print_glonass_propagation(glonass_propagation)
-
+    decoded = _decode(regions)
+    _print_snapshot(decoded, restored)
     if args.json is not None:
-        report = {
-            "application_restored": restored,
-            "runtime_state": runtime_state,
-            "channels": [_channel_report(entry) for entry in channels],
-            "receiver_state": _receiver_report(dsp),
-        }
-        if satellite_state_data:
-            report["satellite_positions"] = [
-                asdict(position) for position in satellite_positions
-            ]
-        report["broadcast_ephemerides"] = [asdict(entry) for entry in ephemerides]
-        report["glonass_propagation"] = [asdict(entry) for entry in glonass_propagation]
-        write_json(report, args.json)
+        write_json(_report(decoded, restored, runtime_state), args.json)
     if restored is False or (
         runtime_state is not None and not runtime_state["restored"]
     ):
         return 2
-    return 0 if channels else 1
+    return 0 if decoded.channels else 1
 
 
 if __name__ == "__main__":
