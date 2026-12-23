@@ -6,7 +6,9 @@ typed and also runs on the free-threaded (no-GIL) CPython 3.14 build.
 The receivers UM980 and UD960 might also work up to some extend 
 but I didn't test due to lack of hardware.
 
-Beware that my UM982 used the latest firmware r25164.
+Beware that my UM982 used the latest firmware r25164 and older releases are well
+known to have bugs (hangs, wrong replies, etc.). Ask Unicom oder your seller for
+an update (.pkg file). I got mine with this version from Aliexpress.
 
 ## Quick start
 
