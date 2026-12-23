@@ -1,6 +1,7 @@
 """Merge GPS observations from bounded um982py RINEX recording segments."""
 
 import os
+import re
 import shutil
 import tempfile
 from collections.abc import Sequence
@@ -202,10 +203,20 @@ def _flag_carrier_arc_reset(
     *,
     first_segment: bool,
 ) -> tuple[str, int]:
-    fields = {
-        code: record[3 + 16 * i : 3 + 16 * (i + 1)].ljust(16)
-        for i, code in enumerate(header.gps_codes)
-    }
+    fields = {}
+    for i, original_code in enumerate(header.gps_codes):
+        # Native exports use F14.3 plus LLI and SSI. Only trailing blanks
+        # may be omitted. Padding a partial number would change its value.
+        field = record[3 + 16 * i : 3 + 16 * (i + 1)].ljust(16)
+        if field[:14].strip() and not re.fullmatch(
+            r" *-?[0-9]+[.][0-9]{3}", field[:14]
+        ):
+            raise ValueError(
+                f"invalid RINEX observation field for {record[:3]} {original_code}"
+            )
+        if field[14] not in " 01234567":
+            raise ValueError("invalid RINEX loss-of-lock flag")
+        fields[original_code] = field
     values = []
     resets = 0
     for code in codes:
@@ -215,8 +226,6 @@ def _flag_carrier_arc_reset(
             seen_phase.add(key)
             if not first_segment:
                 flag = field[14]
-                if flag not in " 01234567":
-                    raise ValueError("invalid RINEX loss-of-lock flag")
                 value = int(flag) if flag.strip() else 0
                 field = field[:14] + str(value | 1) + field[15:]
                 resets += 1

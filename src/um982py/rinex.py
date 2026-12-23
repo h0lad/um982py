@@ -119,6 +119,14 @@ def _header(content: str, label: str) -> str:
 type Epoch = tuple[float, dict[str, dict[str, Record]]]
 
 
+def _observation_rank(row: Record) -> tuple[int, float]:
+    """Rank duplicates by usable code and phase before signal strength."""
+    status = row.integer("tracking_status")
+    code = bool(status & 0x1000) and row.real("pseudorange") > 0
+    phase = bool(status & 0x0400) and row.get("phase_available") != 0
+    return (int(code) + int(phase), row.real("cn0"))
+
+
 def _collect_epochs(
     records: Sequence[Record],
     l2c_code: str | None,
@@ -195,12 +203,8 @@ def _collect_epochs(
             previous = group.get(signal.rinex_code)
             if previous is not None:
                 omitted["duplicate_signal"] += 1
-            if previous is None or (
-                ((status & 0x1400).bit_count(), observation.real("cn0"))
-                > (
-                    (previous.integer("tracking_status") & 0x1400).bit_count(),
-                    previous.real("cn0"),
-                )
+            if previous is None or _observation_rank(observation) > _observation_rank(
+                previous
             ):
                 group[signal.rinex_code] = observation
                 types.setdefault(satellite[0], set()).add(signal.rinex_code)

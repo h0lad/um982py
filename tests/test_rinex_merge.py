@@ -105,3 +105,23 @@ def test_merge_rejects_unknown_and_explicit_zero_metadata(
     with pytest.raises(ValueError, match="metadata"):
         merge_gps_observations((first, second), output)
     assert not output.exists()
+
+
+@pytest.mark.parametrize("cut", [9, 16, 25, 46, 62])
+def test_merge_rejects_partial_numeric_fields(tmp_path: Path, cut: int) -> None:
+    source, output = tmp_path / "input.obs", tmp_path / "merged.obs"
+    _write(source, (record(0, [observation(code=22000000)]),))
+    text = source.read_text(encoding="ascii")
+    source.write_text(text[: text.rindex("G01") + cut], encoding="ascii")
+    with pytest.raises(ValueError, match="observation field"):
+        merge_gps_observations([source], output)
+    assert not output.exists()
+
+
+def test_merge_accepts_trimmed_trailing_blanks(tmp_path: Path) -> None:
+    source, output = tmp_path / "input.obs", tmp_path / "merged.obs"
+    _write(source, (record(0, [observation()]),))
+    text = source.read_text(encoding="ascii")
+    source.write_text(text.rstrip() + "\n", encoding="ascii")
+    assert merge_gps_observations([source], output).gps_satellite_records == 1
+    assert observations(source) == observations(output)

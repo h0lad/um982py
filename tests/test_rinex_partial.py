@@ -64,3 +64,13 @@ def test_bad_pseudorange_does_not_discard_valid_phase() -> None:
     assert line[3:19] == " " * 16
     assert line[19:33].strip()
     assert result.omitted["invalid_numeric_value"] == 1
+
+
+def test_duplicate_prefers_usable_code_over_stronger_invalid_code() -> None:
+    good = observation(code=22000000, cn0=40)
+    bad = observation(code=0, cn0=50)
+    for rows in ([good, bad], [bad, good]):
+        result = export_rinex((record(0, rows),))
+        line = next(s for s in result.text.splitlines() if s.startswith("G01"))
+        assert float(line[3:17]) == 22000000
+        assert result.omitted["duplicate_signal"] == 1
