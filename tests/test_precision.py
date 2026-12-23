@@ -331,3 +331,17 @@ def test_track_exports_receiver_precision_and_unknown_values(
         root = ElementTree.parse(path).getroot()  # noqa: S314
         values = root.findall(".//{urn:um982py:track:1}precision_ellipse_semi_major_m")
         assert len(values) == 1 and values[0].text == "1.67"
+
+
+@pytest.mark.parametrize("times", [(1, 10), (10, 1)])
+def test_duplicate_arrivals_use_any_nearby_pair(times: tuple[int, int]) -> None:
+    path = Path(__file__).parent / "fixtures/position-precision.txt"
+    gga = load_records(path, Log.GPGGA)[0].message
+    gst_message = load_records(path, Log.GPGST)[0].message
+    assert gga is not None and gst_message is not None
+    now = datetime.now(UTC)
+    fixes = [StreamEvent(gga, now, t, "one", now, t) for t in times]
+    stats = [StreamEvent(gst_message, now, t, "one", now, t) for t in (21, 11)]
+    assert match_stream_precision(fixes, stats).matched == 1
+    assert match_stream_precision(fixes, stats[:1]).matched == 0
+    assert match_stream_precision(fixes, stats[::-1]).matched == 1

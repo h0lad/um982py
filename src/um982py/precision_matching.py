@@ -89,6 +89,21 @@ def match_stream_precision(
     )
 
 
+def _nearby(left: list[float], right: list[float], limit: float) -> bool:
+    """Check all duplicate arrivals without building a Cartesian product."""
+    left.sort()
+    right.sort()
+    i = j = 0
+    while i < len(left) and j < len(right):
+        if abs(left[i] - right[j]) <= limit:
+            return True
+        if left[i] < right[j]:
+            i += 1
+        else:
+            j += 1
+    return False
+
+
 def _match(
     fixes: Sequence[tuple[Record, str, float | None]],
     statistics: Sequence[tuple[Record, str, float | None]],
@@ -101,7 +116,11 @@ def _match(
     if len(fixes) + len(statistics) > max_records:
         raise ValueError("precision batch exceeds max_records")
     Key = tuple[str, int, Decimal]
-    parsed: list[tuple[Fix, Key, float | None]] = []
+    parsed: list[tuple[Fix, Key]] = []
+    # Arrival times are consulted only for keys with one distinct record
+    # on each side. Conflicting content remains ambiguous.
+    fix_times: dict[Key, list[float]] = defaultdict(list)
+    gst_times: dict[Key, list[float]] = defaultdict(list)
     rejected = 0
     # Identical sentences with one key, such as GPGGA and GNGGA logs that both
     # print $GNGGA, are one observation. Only differing content is ambiguous.
@@ -113,39 +132,37 @@ def _match(
                 raise ValueError("fix identity unavailable")
             key = (session, fix.antenna, utc_seconds(fix.utc))
             content: dict[str, object] = dict(record)
+            if arrival is not None and isfinite(arrival):
+                fix_times[key].append(arrival)
             if content in seen_fixes[key]:
                 continue
             seen_fixes[key].append(content)
-            parsed.append((fix, key, arrival))
+            parsed.append((fix, key))
         except ProtocolError, ValueError:
             rejected += 1
-    candidates: dict[Key, list[tuple[Record, float | None]]] = defaultdict(list)
+    candidates: dict[Key, list[Record]] = defaultdict(list)
     for record, session, arrival in statistics:
         try:
             precision = PositionPrecision.from_gst(record)
             if precision.antenna is None or precision.utc is None or not session:
                 raise ValueError("GST identity unavailable")
             key = (session, precision.antenna, utc_seconds(precision.utc))
-            if all(dict(record) != dict(other) for other, _ in candidates[key]):
-                candidates[key].append((record, arrival))
+            if arrival is not None and isfinite(arrival):
+                gst_times[key].append(arrival)
+            if all(dict(record) != dict(other) for other in candidates[key]):
+                candidates[key].append(record)
         except ProtocolError, ValueError:
             rejected += 1
-    counts = Counter(key for _, key, _ in parsed)
+    counts = Counter(key for _, key in parsed)
     output = []
     matched = ambiguous = 0
-    for fix, key, arrival in parsed:
+    for fix, key in parsed:
         available = candidates.get(key, [])
         if counts[key] == 1 and len(available) == 1:
-            record, other_arrival = available[0]
-            near = max_separation_s is None or (
-                arrival is not None
-                and other_arrival is not None
-                and isfinite(arrival)
-                and isfinite(other_arrival)
-                and abs(arrival - other_arrival) <= max_separation_s
-            )
-            if near:
-                fix = fix.with_gst(record)
+            if max_separation_s is None or _nearby(
+                fix_times[key], gst_times[key], max_separation_s
+            ):
+                fix = fix.with_gst(available[0])
                 matched += fix.precision is not None
         elif available:
             ambiguous += 1
