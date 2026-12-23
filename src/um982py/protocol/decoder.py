@@ -117,7 +117,12 @@ class StreamDecoder:
                 try:
                     length = binex_frame_size(self._buffer)
                 except ProtocolError as error:
-                    self._fail(error, self._verified_resync(6))
+                    # The variable-length size may end before byte six.
+                    # Never count the next frame as part of this header.
+                    end = next(
+                        (i for i, b in enumerate(self._buffer[2:5], 3) if b < 128), 6
+                    )
+                    self._fail(error, self._verified_resync(end))
                     continue
                 if length is None:
                     break
@@ -193,6 +198,11 @@ class StreamDecoder:
             position = match.start()
             if position == 0:
                 continue
+            # A later checked frame must never consume complete messages
+            # after the failed frame (e.g. unchecked UNILOGLIST replies).
+            # Only look farther to rule out a false partial sync inside it.
+            if position >= limit and incomplete == limit:
+                break
             candidate = bytes(
                 self._buffer[position : position + self.max_frame_size + 1]
             )
@@ -266,7 +276,7 @@ class StreamDecoder:
                     continue
             except ProtocolError:
                 continue
-            return position
+            return min(position, limit)
         return incomplete
 
     def _discard(self, count: int) -> None:
