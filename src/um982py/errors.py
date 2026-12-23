@@ -1,5 +1,10 @@
 """The exception hierarchy for receiver and protocol errors."""
 
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from um982py.messages.frames import Message
+
 
 class UM982Error(Exception):
     """Base class for receiver and protocol errors."""
@@ -45,4 +50,12 @@ class BootMenuError(TransportError):
 
 
 class BufferOverflow(UM982Error):
-    pass
+    """The oldest frames remain queued. Read them with drain_pending().
+
+    Append overflow to those messages to recover the rest of the decoded
+    batch in wire order. A command may already have been sent.
+    """
+
+    def __init__(self, *args: object, overflow: tuple[Message, ...] = ()) -> None:
+        super().__init__(*args)
+        self.overflow = overflow

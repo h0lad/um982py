@@ -215,7 +215,7 @@ class Receiver:
                         self._in_poll_callback = False
                     if accepted:
                         return result
-                self._save(received)
+                self._backlog.append(received)
 
     def collect[T](
         self,
@@ -244,7 +244,7 @@ class Receiver:
                     values.append(command.decode(message))
                     idle_deadline = monotonic() + quiet
                 else:
-                    self._save(received)
+                    self._backlog.append(received)
 
     def receive(self, *, timeout: float | None = None) -> Message:
         return self._receive_timed(timeout=timeout).message
@@ -559,8 +559,9 @@ class Receiver:
 
     def _start[T](self, command: Command[T], duration: float) -> int:
         self._check_open()
-        while self._incoming:
-            self._save(self._incoming.popleft())
+        # These frames already count toward the shared queue limit.
+        self._backlog.extend(self._incoming)
+        self._incoming.clear()
         # Keep already buffered traffic, including incomplete frames, separate
         # from a response without discarding any serial data.
         deadline = monotonic() + duration
@@ -568,8 +569,7 @@ class Receiver:
             chunk = self.transport.read(65536, 0)
             if not chunk:
                 break
-            for received in self._decode(chunk):
-                self._save(received)
+            self._enqueue(self._backlog, self._decode(chunk))
             if monotonic() >= deadline:
                 raise ResponseTimeout(f"Timed out preparing {command.text}")
         prior = len(self.decoder.pending)
@@ -588,15 +588,30 @@ class Receiver:
             chunk = self.transport.read(1, remaining)
             if not chunk:
                 continue
+            prior, current = self._decode_prior(chunk, prior)
+            self._enqueue(self._incoming, current)
+
+    def _decode_prior(
+        self, chunk: bytes, prior: int
+    ) -> tuple[int, tuple[_ReceivedFrame, ...]]:
+        """Separate pre-write traffic without losing the tail on overflow."""
+        old: list[_ReceivedFrame] = []
+        current: list[_ReceivedFrame] = []
+        for index, byte in enumerate(chunk):
             discarded = self.decoder.discarded_bytes
-            messages = self._decode(chunk)
+            completed = self._decode(bytes((byte,)))
             prior = max(0, prior - (self.decoder.discarded_bytes - discarded))
-            for received in messages:
+            for received in completed:
                 if prior:
                     prior = max(0, prior - len(received.message.raw))
-                    self._save(received)
+                    old.append(received)
                 else:
-                    self._incoming.append(received)
+                    current.append(received)
+            if not prior:
+                current.extend(self._decode(chunk[index + 1 :]))
+                break
+        self._enqueue(self._backlog, old, tail=current)
+        return prior, tuple(current)
 
     def _poll_query[T](
         self, command: Command[T], on_message: Callable[[Message], None] | None = None
@@ -613,29 +628,10 @@ class Receiver:
                 if remaining <= 0:
                     raise ResponseTimeout(f"Timed out waiting for {command.text}")
                 chunk = self.transport.read(65536, remaining)
-                newly_completed: list[_ReceivedFrame] = []
                 if prior_bytes:
-                    for index, byte in enumerate(chunk):
-                        discarded = self.decoder.discarded_bytes
-                        completed = self._decode(bytes((byte,)))
-                        prior_bytes = max(
-                            0,
-                            prior_bytes - (self.decoder.discarded_bytes - discarded),
-                        )
-                        for received in completed:
-                            if prior_bytes:
-                                prior_bytes = max(
-                                    0, prior_bytes - len(received.message.raw)
-                                )
-                                self._save(received)
-                            else:
-                                newly_completed.append(received)
-                        if not prior_bytes:
-                            chunk = chunk[index + 1 :]
-                            break
-                    else:
-                        continue
-                messages = (*newly_completed, *self._decode(chunk))
+                    prior_bytes, messages = self._decode_prior(chunk, prior_bytes)
+                else:
+                    messages = self._decode(chunk)
                 found = False
                 result: T | None = None
                 failure: Exception | None = None
@@ -679,14 +675,26 @@ class Receiver:
             if monotonic() >= deadline:
                 return None
             chunk = self.transport.read(65536, max(0, deadline - monotonic()))
-            self._incoming.extend(self._decode(chunk))
-            if len(self._incoming) + len(self._backlog) > self.queue_limit:
-                raise BufferOverflow("Receiver queue full; consume messages")
+            self._enqueue(self._incoming, self._decode(chunk))
 
-    def _save(self, message: _ReceivedFrame) -> None:
-        if len(self._incoming) + len(self._backlog) >= self.queue_limit:
-            raise BufferOverflow("Receiver queue full; consume messages")
-        self._backlog.append(message)
+    def _enqueue(
+        self,
+        queue: deque[_ReceivedFrame],
+        frames: Sequence[_ReceivedFrame],
+        *,
+        tail: Sequence[_ReceivedFrame] = (),
+    ) -> None:
+        """Bound both queues together and expose excess frames to the caller."""
+        available = max(0, self.queue_limit - len(self._incoming) - len(self._backlog))
+        if len(frames) <= available:
+            queue.extend(frames)
+            return
+        queue.extend(frames[:available])
+        overflow = tuple(frame.message for frame in (*frames[available:], *tail))
+        raise BufferOverflow(
+            f"Receiver queue full; {len(overflow)} extra messages in overflow",
+            overflow=overflow,
+        )
 
     def _check_open(self) -> None:
         self._check_owner()
